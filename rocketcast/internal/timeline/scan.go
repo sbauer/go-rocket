@@ -276,6 +276,8 @@ func (s *scan) pickUp(frame int, pad *actor, instigator *int32, state int) {
 }
 
 // maxRefillDelay is how many frames after a pickup the new amount can arrive.
+// An amount that rises during a boost can be one frame later, because only a
+// pickup explains it.
 const maxRefillDelay = 2
 
 // markRefills finds the boost changes that come from pickups. The game does not
@@ -291,7 +293,8 @@ func (s *scan) markRefills() {
 			if change.car != pickup.car {
 				continue
 			}
-			if change.frame > pickup.frame+maxRefillDelay {
+			rises := change.sent && change.active && before != nil && change.amount > before.amount
+			if delay := change.frame - pickup.frame; delay > maxRefillDelay+1 || delay > maxRefillDelay && !rises {
 				break
 			}
 			if change.frame >= pickup.frame && (change.sent || change.lost) {

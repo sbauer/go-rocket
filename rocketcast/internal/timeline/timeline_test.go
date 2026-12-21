@@ -620,6 +620,15 @@ func TestScanBoostPickups(t *testing.T) {
 		}, []Boost{{300, 0, 50, true}, {300, 0, 100, true}}},
 		{"amount arrives later", []update{{3, pad, older, taken}, {4, component, amount, byte(255)}},
 			[]Boost{{400, 0, 46.7, true}, {400, 0, 100, true}}},
+		{"higher amount arrives three frames later", []update{{3, pad, older, taken}, {6, component, amount, byte(255)}},
+			[]Boost{{600, 0, 40, true}, {600, 0, 100, true}}},
+		{"higher amount arrives too late", []update{{3, pad, older, taken}, {7, component, amount, byte(255)}},
+			[]Boost{{300, 0, 50, true}, {300, 0, 60, true}, {700, 0, 100, true}}},
+		{"lower amount three frames later", []update{{3, pad, older, taken}, {6, component, amount, byte(128)}},
+			[]Boost{{300, 0, 50, true}, {300, 0, 60, true}, {600, 0, 50.2, true}}},
+		{"boost ends three frames later", []update{
+			{3, pad, older, taken}, {6, component, amount, byte(255)}, {6, component, boosting, byte(2)},
+		}, []Boost{{300, 0, 50, true}, {300, 0, 60, true}, {600, 0, 100, false}}},
 		{"small refill below the last amount", []update{{9, pad, older, taken}, {9, component, amount, byte(102)}},
 			[]Boost{{900, 0, 30, true}, {900, 0, 40, true}}},
 		{"refilled to the last amount", []update{
@@ -701,7 +710,7 @@ func TestBuildBoostRounding(t *testing.T) {
 
 func TestBuildBoostReplays(t *testing.T) {
 	timelines := make(map[string]*Timeline)
-	for _, name := range []string{"boxcars/ClearedHonorDuel", "second", "third"} {
+	for _, name := range []string{"boxcars/ClearedHonorDuel", "boxcars/d52eb", "second", "third"} {
 		replay, err := parsers.ParseFile("../../../samples/"+name+".replay", parsers.ParseOptions{DecodeNetwork: true})
 		if err != nil {
 			t.Fatal(err)
@@ -721,6 +730,9 @@ func TestBuildBoostReplays(t *testing.T) {
 		}},
 		{"third", 7, 135309, 135344, []Boost{ // The boost starts a frame before the new amount arrives.
 			{135309, 7, 15.3, true}, {135344, 7, 14.1, true}, {135344, 7, 26.3, true},
+		}},
+		{"boxcars/d52eb", 0, 365131, 365195, []Boost{ // The new amount arrives three frames after the pickup.
+			{365195, 0, 21.6, true}, {365195, 0, 35.7, true},
 		}},
 		{"boxcars/ClearedHonorDuel", 0, 236922, 238603, []Boost{{236922, 0, 58.8, true}, {238603, 0, 2.8, true}, {238603, 0, 100, true}}},
 		{"boxcars/ClearedHonorDuel", 2, 93266, 93720, []Boost{ // Refilled to the last sent amount.
