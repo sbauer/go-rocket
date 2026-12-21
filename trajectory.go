@@ -31,7 +31,8 @@ type ActorTrajectory struct {
 }
 
 // Trajectories derives car and ball positions from decoded network frames.
-// It records only positions present in spawn data or rigid-body updates and
+// It records only positions present in spawn data or rigid-body updates,
+// preferring the rigid-body position when both appear in the same frame, and
 // starts a new trajectory when a network actor ID is reused.
 func (replay *Replay) Trajectories() ([]ActorTrajectory, error) {
 	if replay == nil {
@@ -65,9 +66,9 @@ func (replay *Replay) Trajectories() ([]ActorTrajectory, error) {
 						trajectories[index].Samples = append(trajectories[index].Samples, PositionSample{
 							Frame: frameIndex, Time: frame.Time,
 							Position: Vector3f{
-								X: float32(location.X) / 100,
-								Y: float32(location.Y) / 100,
-								Z: float32(location.Z) / 100,
+								X: float32(location.X),
+								Y: float32(location.Y),
+								Z: float32(location.Z),
 							},
 						})
 					}
@@ -81,9 +82,15 @@ func (replay *Replay) Trajectories() ([]ActorTrajectory, error) {
 					if !ok {
 						continue
 					}
-					trajectories[index].Samples = append(trajectories[index].Samples, PositionSample{
+					sample := PositionSample{
 						Frame: frameIndex, Time: frame.Time, Position: body.Location,
-					})
+					}
+					samples := trajectories[index].Samples
+					if len(samples) > 0 && samples[len(samples)-1].Frame == frameIndex {
+						samples[len(samples)-1] = sample
+					} else {
+						trajectories[index].Samples = append(samples, sample)
+					}
 				}
 			}
 			if actor.Deleted {

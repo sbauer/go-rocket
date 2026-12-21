@@ -1,6 +1,6 @@
 package rocket
 
-// Vector3f contains packed network-vector components divided by 100.
+// Vector3f is a 3D floating-point vector in Unreal units.
 type Vector3f struct {
 	X, Y, Z float32
 }

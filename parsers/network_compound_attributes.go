@@ -142,11 +142,11 @@ func (decoder *networkDecoder) rigidBody(bits *attributeBits) rocket.RigidBodySt
 	netVersion := decoder.replay.HeaderInfo.NetVersion
 	body := rocket.RigidBodyState{
 		Sleeping: bits.boolean(),
-		Location: bits.vector(netVersion),
+		Location: bits.rigidBodyVector(netVersion),
 		Rotation: bits.quaternion(netVersion),
 	}
 	if !body.Sleeping && bits.err == nil {
-		linear, angular := bits.vector(netVersion), bits.vector(netVersion)
+		linear, angular := bits.rigidBodyVector(netVersion), bits.rigidBodyVector(netVersion)
 		body.LinearVelocity, body.AngularVelocity = &linear, &angular
 	}
 	return body

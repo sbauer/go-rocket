@@ -87,7 +87,17 @@ func (bits *attributeBits) vector(netVersion int) rocket.Vector3f {
 	}
 	value, err := bits.reader.readVector3i(netVersion)
 	bits.err = err
-	return rocket.Vector3f{X: float32(value.X) / 100, Y: float32(value.Y) / 100, Z: float32(value.Z) / 100}
+	return rocket.Vector3f{X: float32(value.X), Y: float32(value.Y), Z: float32(value.Z)}
+}
+
+func (bits *attributeBits) rigidBodyVector(netVersion int) rocket.Vector3f {
+	value := bits.vector(netVersion)
+	if netVersion >= 7 {
+		value.X /= 100
+		value.Y /= 100
+		value.Z /= 100
+	}
+	return value
 }
 
 func (bits *attributeBits) rotation() rocket.Rotation {
