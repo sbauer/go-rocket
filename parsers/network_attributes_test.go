@@ -263,6 +263,64 @@ func TestNetworkReservationsAndPartyLeader(t *testing.T) {
 	})
 }
 
+func TestNetworkHonorDuelChallenge(t *testing.T) {
+	header := rocket.ReplayHeader{EngineVersion: 868, LicenseeVersion: 34, NetVersion: 12}
+	t.Run("both present", func(t *testing.T) {
+		writer := attributeTestWriter()
+		writer.write(1, 8)
+		writer.write(111, 64)
+		writer.write(0, 8)
+		writer.write(11, 8)
+		writer.text("defender-epic")
+		writer.write(2, 8)
+		writer.write(1, 1)
+		want := rocket.HonorDuelChallenge{
+			Challenger: &rocket.UniqueID{SystemID: 1, RemoteID: uint64(111), LocalID: 0},
+			Defender:   &rocket.UniqueID{SystemID: 11, RemoteID: "defender-epic", LocalID: 2},
+		}
+		assertNetworkAttribute(t, attributeTestDecoder(writer, header), "TAGame.GameEvent_Soccar_TA:AcceptedHonorDuel", want)
+	})
+	t.Run("both absent", func(t *testing.T) {
+		writer := attributeTestWriter()
+		writer.write(0, 8)
+		writer.write(0, 8)
+		writer.write(1, 1)
+		assertNetworkAttribute(t, attributeTestDecoder(writer, header), "TAGame.GameEvent_Soccar_TA:AcceptedHonorDuel", rocket.HonorDuelChallenge{})
+	})
+	t.Run("challenger present defender absent", func(t *testing.T) {
+		writer := attributeTestWriter()
+		writer.write(4, 8)
+		writer.write(456, 64)
+		writer.write(1, 8)
+		writer.write(0, 8)
+		writer.write(1, 1)
+		want := rocket.HonorDuelChallenge{
+			Challenger: &rocket.UniqueID{SystemID: 4, RemoteID: uint64(456), LocalID: 1},
+		}
+		assertNetworkAttribute(t, attributeTestDecoder(writer, header), "TAGame.GameEvent_Soccar_TA:AcceptedHonorDuel", want)
+	})
+	t.Run("challenger absent defender present", func(t *testing.T) {
+		writer := attributeTestWriter()
+		writer.write(0, 8)
+		writer.write(11, 8)
+		writer.text("defender-epic")
+		writer.write(3, 8)
+		writer.write(1, 1)
+		want := rocket.HonorDuelChallenge{
+			Defender: &rocket.UniqueID{SystemID: 11, RemoteID: "defender-epic", LocalID: 3},
+		}
+		assertNetworkAttribute(t, attributeTestDecoder(writer, header), "TAGame.GameEvent_Soccar_TA:AcceptedHonorDuel", want)
+	})
+	t.Run("truncated second ID", func(t *testing.T) {
+		writer := attributeTestWriter()
+		writer.write(0, 8)
+		_, err := attributeTestDecoder(writer, header).readAttribute("TAGame.GameEvent_Soccar_TA:AcceptedHonorDuel")
+		if !errors.Is(err, io.ErrUnexpectedEOF) {
+			t.Fatalf("got %v, want unexpected EOF", err)
+		}
+	})
+}
+
 func TestNetworkCameraVersions(t *testing.T) {
 	tests := []struct {
 		name                string

@@ -2,12 +2,13 @@
 
 These files are from `assets/replays/good/` in
 [Boxcars](https://github.com/nickbabcock/boxcars), pinned to commit
-`6f843778a116224d0d1aeedf158ccf58d265318c`. See `THIRD_PARTY_NOTICES`
+`6f843778a116224d0d1aeedf158ccf58d265318c` (and `ClearedHonorDuel.replay` from
+`2aaaf5489f9f4d9fcff7ed75934ca05a718db2f0`). See `THIRD_PARTY_NOTICES`
 for the source license.
 
 Versions are engine/licensee/network; "absent" means the replay predates the
 serialized network-version field. Frame and event expectations were checked
-against rrrocket 0.11.8.
+against rrrocket 0.11.8 (and Boxcars snapshots for `ClearedHonorDuel.replay`).
 
 | File | Version | Frames | Coverage |
 | --- | --- | ---: | --- |
@@ -26,3 +27,4 @@ against rrrocket 0.11.8.
 | `b62e.replay` | 868/32/10 | 1,453 | Tutorial Goalie |
 | `6796.replay` | 868/32/10 | 248 | Territory |
 | `MaxNumJumps.replay` | 868/34/12 | 6,065 | 2026 format, nested player IDs and Epic IDs |
+| `ClearedHonorDuel.replay` | 868/34/12 | 8,523 | 2026 format, accepted and cleared honor duel updates |

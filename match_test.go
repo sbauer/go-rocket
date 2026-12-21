@@ -289,7 +289,7 @@ func TestMatchDataSupportsReplayFixtures(t *testing.T) {
 		"first", "second", "third",
 		"boxcars/no-frames", "boxcars/07e9", "boxcars/7083", "boxcars/d52eb",
 		"boxcars/9a2cd", "boxcars/0ca5", "boxcars/3cdd", "boxcars/dropshot_rumble",
-		"boxcars/heatseeker", "boxcars/MaxNumJumps",
+		"boxcars/heatseeker", "boxcars/MaxNumJumps", "boxcars/ClearedHonorDuel",
 	} {
 		t.Run(name, func(t *testing.T) {
 			replay, err := parsers.Parse(source.FromFile("samples/" + name + ".replay"))

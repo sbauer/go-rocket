@@ -10,6 +10,15 @@ func (decoder *networkDecoder) uniqueID(bits *attributeBits) rocket.UniqueID {
 	return decoder.uniqueIDForSystem(bits, bits.byte())
 }
 
+func (decoder *networkDecoder) optionalUniqueID(bits *attributeBits) *rocket.UniqueID {
+	system := bits.byte()
+	if system == 0 || bits.err != nil {
+		return nil
+	}
+	id := decoder.uniqueIDForSystem(bits, system)
+	return &id
+}
+
 func (decoder *networkDecoder) uniqueIDForSystem(bits *attributeBits, system byte) rocket.UniqueID {
 	id := rocket.UniqueID{SystemID: system}
 	switch system {

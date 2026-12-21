@@ -40,17 +40,14 @@ func (decoder *networkDecoder) readStructuredAttribute(name string) (interface{}
 	case "Engine.PlayerReplicationInfo:UniqueId":
 		value = decoder.uniqueID(bits)
 	case "TAGame.PRI_TA:PartyLeader":
-		system := bits.byte()
-		var leader *rocket.UniqueID
-		if system != 0 && bits.err == nil {
-			id := decoder.uniqueIDForSystem(bits, system)
-			leader = &id
-		}
-		value = leader
+		value = decoder.optionalUniqueID(bits)
 	case "ProjectX.GRI_X:Reservations":
 		value = decoder.reservation(bits)
 	case "TAGame.GameEvent_Soccar_TA:AcceptedHonorDuel":
-		value = rocket.HonorDuelChallenge{Challenger: decoder.uniqueID(bits), Defender: decoder.uniqueID(bits)}
+		value = rocket.HonorDuelChallenge{
+			Challenger: decoder.optionalUniqueID(bits),
+			Defender:   decoder.optionalUniqueID(bits),
+		}
 	case "TAGame.PRI_TA:ClientLoadout":
 		value = decoder.loadout(bits)
 	case "TAGame.PRI_TA:ClientLoadouts":

@@ -93,6 +93,32 @@ func TestAdditionalReplayFixtures(t *testing.T) {
 				{94, 42, 75, "TAGame.Car_TA:bUnlimitedJumps", true},
 			},
 		},
+		{
+			name: "ClearedHonorDuel", licensee: 34, net: 12, mapName: "street_p", build: "261031.63733.533021",
+			frames: 8523, spawns: 4169, deletes: 555, updates: 148565, ids: []byte{2, 11},
+			objects: []string{"Archetypes.Ball.Ball_Default"},
+			referenceAttributes: []fixtureUpdate{
+				{5844, 2, 43, "TAGame.GameEvent_Soccar_TA:AcceptedHonorDuel", rocket.HonorDuelChallenge{
+					Challenger: &rocket.UniqueID{
+						SystemID: 2,
+						RemoteID: rocket.PlayStationID{
+							Name:     "PRIME_RNZIN-VP",
+							OnlineID: 7827908506840276562,
+							Unknown:  []byte{'b', '6', 'b', 'r', 'p', 's', '4', 0, 1, 0, 0, 0, 0, 0, 0, 0},
+						},
+					},
+					Defender: &rocket.UniqueID{
+						SystemID: 2,
+						RemoteID: rocket.PlayStationID{
+							Name:     "CantalogoLu",
+							OnlineID: 5769877280010694531,
+							Unknown:  []byte{'b', '4', 'b', 'r', 'p', 's', '4', 0, 1, 0, 0, 0, 0, 0, 0, 0},
+						},
+					},
+				}},
+				{8486, 2, 43, "TAGame.GameEvent_Soccar_TA:AcceptedHonorDuel", rocket.HonorDuelChallenge{}},
+			},
+		},
 	}
 
 	for _, tt := range tests {
@@ -173,6 +199,13 @@ func TestAdditionalReplayFixtures(t *testing.T) {
 							}
 						case rocket.Reservation:
 							checkID(value.UniqueID)
+						case rocket.HonorDuelChallenge:
+							if value.Challenger != nil {
+								checkID(*value.Challenger)
+							}
+							if value.Defender != nil {
+								checkID(*value.Defender)
+							}
 						}
 					}
 				}
