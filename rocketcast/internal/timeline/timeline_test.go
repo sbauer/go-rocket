@@ -1,0 +1,430 @@
+package timeline
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math"
+	"reflect"
+	"sort"
+	"testing"
+
+	rocket "github.com/sbauer/go-rocket"
+	"github.com/sbauer/go-rocket/parsers"
+)
+
+func TestBuildFixtures(t *testing.T) {
+	for _, tt := range []struct {
+		name         string
+		players      []string
+		blue, orange int
+		goals        []string
+		demos, cuts  int
+		overtime     bool
+		sentPerfect  bool // Times in the recording are already accurate.
+	}{
+		{
+			name:    "first",
+			players: []string{"AverageJoeMomma1/0", "Tokyno23/1", "drwfan1926/0", "public.void/1"},
+			orange:  2, goals: []string{"public.void", "public.void"}, cuts: 1,
+		},
+		{
+			name: "third",
+			players: []string{
+				"Cavs/0", "Girthulese/1", "Myrtle/0", "PrettyFlyForASenpai/1", "SPEAKEAZY/1", "Swabbie/0",
+				"TheRecRolePlayer/0", "sbauer/0",
+			},
+			blue: 4, orange: 3,
+			goals: []string{"Girthulese", "Girthulese", "SPEAKEAZY", "TheRecRolePlayer", "sbauer", "sbauer", "Cavs"},
+			demos: 1, cuts: 6, overtime: true,
+		},
+		{
+			// The only goal is one frame past the end of the recording.
+			name: "boxcars/07e9", players: []string{"Nadir/1"}, orange: 1, goals: []string{"Nadir"}, sentPerfect: true,
+		},
+		{
+			name: "boxcars/7083",
+			players: []string{
+				"Beast/0", "Leon/0", "Nutzlich/1", "Pringles/0", "Vestral/1", "Wolfman/0", "zedomarG&K/0",
+			},
+			blue: 3, orange: 6,
+			goals: []string{
+				"Pringles", "Pringles", "Nutzlich", "Nutzlich", "Nutzlich", "Nutzlich", "Nutzlich", "zedomarG&K", "Nutzlich",
+			},
+			demos: 1, cuts: 9,
+		},
+		{
+			name:    "boxcars/d52eb",
+			players: []string{"Fryzigg/0", "FunFactJac/1", "Mungo DJ/1", "[ZSU] RyanTheHawaiianSeaLion/0"},
+			blue:    4, orange: 3,
+			goals: []string{
+				"Fryzigg", "Mungo DJ", "Fryzigg", "FunFactJac", "Mungo DJ", "Fryzigg", "[ZSU] RyanTheHawaiianSeaLion",
+			},
+			cuts: 6, overtime: true,
+		},
+		{
+			name: "boxcars/MaxNumJumps", players: []string{"Jester/0", "rgewfewfd/1"}, orange: 7,
+			goals: []string{
+				"rgewfewfd", "rgewfewfd", "rgewfewfd", "rgewfewfd", "rgewfewfd", "rgewfewfd", "rgewfewfd",
+			},
+			demos: 3, cuts: 6, sentPerfect: true,
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			replay, err := parsers.ParseFile("../../../samples/"+tt.name+".replay", parsers.ParseOptions{DecodeNetwork: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			timeline, err := Build(replay)
+			if err != nil {
+				t.Fatal(err)
+			}
+			checkTimeline(t, replay, timeline)
+
+			var players, goals []string
+			for _, player := range timeline.Players {
+				if player.Team == nil {
+					t.Fatalf("player %q has no team", player.Name)
+				}
+				players = append(players, fmt.Sprintf("%s/%d", player.Name, *player.Team))
+			}
+			sort.Strings(players)
+			if !reflect.DeepEqual(players, tt.players) {
+				t.Errorf("got players %q, want %q", players, tt.players)
+			}
+			for _, goal := range timeline.Goals {
+				goals = append(goals, goal.Name)
+				if goal.Player == nil || timeline.Players[*goal.Player].Name != goal.Name {
+					t.Errorf("goal by %q is not linked to its scorer", goal.Name)
+				}
+			}
+			if !reflect.DeepEqual(goals, tt.goals) {
+				t.Errorf("got goals by %q, want %q", goals, tt.goals)
+			}
+			final := timeline.Score[len(timeline.Score)-1]
+			if final.Blue != tt.blue || final.Orange != tt.orange {
+				t.Errorf("got final score %d-%d, want %d-%d", final.Blue, final.Orange, tt.blue, tt.orange)
+			}
+			if len(timeline.Demos) != tt.demos || len(timeline.Cuts) != tt.cuts {
+				t.Errorf("got %d demos and %d cuts, want %d and %d", len(timeline.Demos), len(timeline.Cuts), tt.demos, tt.cuts)
+			}
+			if last := timeline.Clock[len(timeline.Clock)-1]; last.Overtime != tt.overtime {
+				t.Errorf("got final clock %+v, want overtime %v", last, tt.overtime)
+			}
+
+			recorded, corrected := interpolationErrors(replay, timeline)
+			if corrected > 1.5 || !tt.sentPerfect && corrected > recorded/5 {
+				t.Errorf("median interpolation error is %.2f uu, from %.2f uu at the recorded times", corrected, recorded)
+			}
+		})
+	}
+}
+
+// checkTimeline checks what must hold for every timeline.
+func checkTimeline(t *testing.T, replay *rocket.Replay, timeline *Timeline) {
+	t.Helper()
+	trajectories, err := replay.Trajectories()
+	if err != nil {
+		t.Fatal(err)
+	}
+	clock := newFrameClock(replay.Frames)
+	s := scanFrames(replay)
+
+	next := 0
+	for _, trajectory := range trajectories {
+		end := s.tracked[trajectoryKey{trajectory.ActorID, trajectory.Instance}].end
+		samples := trajectory.Samples
+		for len(samples) > 0 && samples[len(samples)-1].Frame > end {
+			samples = samples[:len(samples)-1]
+		}
+		for len(samples) > 0 {
+			track := timeline.Tracks[next]
+			next++
+			segment := clock.segments[samples[0].Frame]
+			for i, at := range track.Times {
+				sample := samples[i]
+				if clock.segments[sample.Frame] != segment {
+					t.Fatalf("track %d crosses a cut", next-1)
+				}
+				if shift := at - clock.ms(sample.Frame); shift < -150 || shift > 150 {
+					t.Fatalf("track %d sample %d moved by %d ms", next-1, i, shift)
+				}
+				if i > 0 && at <= track.Times[i-1] || at < 0 || at > track.End {
+					t.Fatalf("track %d has time %d after %v, ending at %d", next-1, at, track.Times[:i], track.End)
+				}
+				want := [3]float32{sample.Position.X, sample.Position.Y, sample.Position.Z}
+				for axis := range want {
+					if math.Abs(float64(track.Positions[i*3+axis])-float64(want[axis])) > 1 {
+						t.Fatalf("track %d sample %d is at %v, want %v", next-1, i, track.Positions[i*3:i*3+3], want)
+					}
+				}
+			}
+			samples = samples[len(track.Times):]
+			for _, cut := range timeline.Cuts {
+				if track.Times[0] < cut.Time && track.End > cut.Time {
+					t.Fatalf("track %d from %d to %d spans the cut at %d", next-1, track.Times[0], track.End, cut.Time)
+				}
+			}
+			if track.End > timeline.Duration {
+				t.Fatalf("track %d ends at %d, after the timeline", next-1, track.End)
+			}
+		}
+	}
+	if next != len(timeline.Tracks) {
+		t.Fatalf("checked %d of %d tracks", next, len(timeline.Tracks))
+	}
+
+	// The last scoreboard line of everyone still present matches the header.
+	match, err := replay.MatchData()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, goal := range match.Goals {
+		if int(goal.Frame) >= len(replay.Frames) {
+			match.PlayerStats = nil // The header counts a goal that the frames do not.
+		}
+	}
+	final := make(map[string]Stats)
+	for _, stats := range timeline.Stats {
+		final[timeline.Players[stats.Player].Name] = stats
+	}
+	for _, player := range match.PlayerStats {
+		got, ok := final[player.Name]
+		if ok && (got.Goals != int(player.Goals) || got.Assists != int(player.Assists) ||
+			got.Saves != int(player.Saves) || got.Shots != int(player.Shots)) {
+			t.Errorf("got final stats %+v, want %+v", got, player)
+		}
+	}
+	for _, boost := range timeline.Boost {
+		if boost.Amount < 0 || boost.Amount > 100 {
+			t.Errorf("boost %+v is out of range", boost)
+		}
+	}
+
+	for name, times := range eventTimes(timeline) {
+		if !sort.IntsAreSorted(times) || len(times) > 0 && (times[0] < 0 || times[len(times)-1] > timeline.Duration) {
+			t.Errorf("%s times are out of order or range: %v", name, times)
+		}
+	}
+	if _, err := json.Marshal(timeline); err != nil {
+		t.Error(err)
+	}
+}
+
+func eventTimes(timeline *Timeline) map[string][]int {
+	times := make(map[string][]int)
+	value := reflect.ValueOf(*timeline)
+	for i := 0; i < value.NumField(); i++ {
+		list := value.Field(i)
+		if list.Kind() != reflect.Slice {
+			continue
+		}
+		for j := 0; j < list.Len(); j++ {
+			if at := list.Index(j).FieldByName("Time"); at.IsValid() {
+				name := value.Type().Field(i).Name
+				times[name] = append(times[name], int(at.Int()))
+			}
+		}
+	}
+	return times
+}
+
+// interpolationErrors predicts each sample from its neighbors and returns the
+// median distance from the real position, at the recorded and corrected times.
+func interpolationErrors(replay *rocket.Replay, timeline *Timeline) (recorded, corrected float64) {
+	clock := newFrameClock(replay.Frames)
+	s := scanFrames(replay)
+	trajectories, _ := replay.Trajectories()
+	var before, after []float64
+	next := 0
+	for _, trajectory := range trajectories {
+		end := s.tracked[trajectoryKey{trajectory.ActorID, trajectory.Instance}].end
+		samples := trajectory.Samples
+		for len(samples) > 0 && samples[len(samples)-1].Frame > end {
+			samples = samples[:len(samples)-1]
+		}
+		for len(samples) > 0 {
+			track := timeline.Tracks[next]
+			next++
+			for i := 1; i+1 < len(track.Times); i++ {
+				a, b, c := samples[i-1], samples[i], samples[i+1]
+				if a.LinearVelocity == nil || b.LinearVelocity == nil || c.LinearVelocity == nil {
+					continue
+				}
+				if v := vector(*b.LinearVelocity); math.Sqrt(v[0]*v[0]+v[1]*v[1]+v[2]*v[2]) < 500 {
+					continue
+				}
+				frames := [3]float64{clock.times[a.Frame], clock.times[b.Frame], clock.times[c.Frame]}
+				if frames[2]-frames[0] > 0.25 {
+					continue
+				}
+				before = append(before, hermiteError(a, b, c, frames))
+				after = append(after, hermiteError(a, b, c, [3]float64{
+					float64(track.Times[i-1]) / 1000, float64(track.Times[i]) / 1000, float64(track.Times[i+1]) / 1000,
+				}))
+			}
+			samples = samples[len(track.Times):]
+		}
+	}
+	return median(before), median(after)
+}
+
+func hermiteError(a, b, c rocket.PositionSample, times [3]float64) float64 {
+	duration := times[2] - times[0]
+	s := (times[1] - times[0]) / duration
+	s2, s3 := s*s, s*s*s
+	p, q, r := vector(a.Position), vector(b.Position), vector(c.Position)
+	u, v := vector(*a.LinearVelocity), vector(*c.LinearVelocity)
+	var sum float64
+	for i := range p {
+		predicted := (2*s3-3*s2+1)*p[i] + (3*s2-2*s3)*r[i] + ((s3-2*s2+s)*u[i]+(s3-s2)*v[i])*duration
+		sum += (predicted - q[i]) * (predicted - q[i])
+	}
+	return math.Sqrt(sum)
+}
+
+func median(values []float64) float64 {
+	if len(values) == 0 {
+		return 0
+	}
+	sort.Float64s(values)
+	return values[len(values)/2]
+}
+
+// A small match in which one car demolishes another, with the repeated spawns
+// and out-of-order links found in real replays.
+func TestBuildEvents(t *testing.T) {
+	objects := []string{
+		"Archetypes.Car.Car_Default", "TAGame.Default__PRI_TA", "Archetypes.Teams.Team0", "Archetypes.Teams.Team1",
+		"Archetypes.CarComponents.CarComponent_Boost", "Archetypes.Ball.Ball_Default",
+		"Engine.Pawn:PlayerReplicationInfo", "Engine.PlayerReplicationInfo:PlayerName",
+		"Engine.PlayerReplicationInfo:Team", "Engine.PlayerReplicationInfo:UniqueId",
+		"TAGame.CarComponent_TA:Vehicle", "TAGame.CarComponent_TA:ReplicatedActive",
+		"TAGame.CarComponent_Boost_TA:ReplicatedBoostAmount", "TAGame.Car_TA:ReplicatedDemolish",
+		"TAGame.RBActor_TA:ReplicatedRBState", "TAGame.Ball_TA:ReplicatedExplosionData", "TAGame.PRI_TA:MatchGoals",
+	}
+	index := make(map[string]int32)
+	for i, object := range objects {
+		index[object] = int32(i)
+	}
+	type actors = []rocket.ActorReplication
+	spawn := func(id int32, object string) rocket.ActorReplication {
+		kind := map[string]rocket.TrajectoryKind{objects[0]: rocket.TrajectoryKindCar, objects[5]: rocket.TrajectoryKindBall}
+		return rocket.ActorReplication{ActorID: id, Spawn: &rocket.SpawnedActor{ObjectIndex: index[object], Kind: kind[object]}}
+	}
+	update := func(id int32, attribute string, value interface{}) rocket.ActorReplication {
+		return rocket.ActorReplication{ActorID: id, Attributes: []rocket.AttributeUpdate{
+			{ObjectIndex: index[attribute], Value: value},
+		}}
+	}
+	link := func(id int32) rocket.ActiveActor { return rocket.ActiveActor{Active: true, ActorID: id} }
+	none := rocket.ActiveActor{ActorID: -1}
+	at := func(id int32, x float32) rocket.ActorReplication {
+		return update(id, objects[14], rocket.RigidBodyState{
+			Location: rocket.Vector3f{X: x}, Rotation: rocket.Quaternion{W: 1}, LinearVelocity: &rocket.Vector3f{},
+		})
+	}
+	const car1, car2, boost, ball = 1, 2, 3, 4
+	const player1, player2, blue, orange = 11, 12, 20, 21
+	player := func(id, team int32, name string, account uint64) actors {
+		return actors{
+			spawn(id, objects[1]), update(id, objects[7], name), update(id, objects[8], link(team)),
+			update(id, objects[9], rocket.UniqueID{SystemID: 1, RemoteID: account}),
+		}
+	}
+	demo := update(car2, objects[13], rocket.Demolition{Attacker: link(car1), Victim: link(car2)})
+
+	start := append(actors{
+		spawn(car1, objects[0]), spawn(car2, objects[0]), spawn(ball, objects[5]), at(car1, 1), at(car2, 2), at(ball, 3),
+		update(car2, objects[6], link(player2)),
+		// The amount arrives before the component's car and the car's player.
+		spawn(boost, objects[4]), update(boost, objects[12], byte(255)),
+		spawn(blue, objects[2]), spawn(orange, objects[3]),
+	}, append(player(player1, blue, "attacker", 1), player(player2, orange, "victim", 2)...)...)
+	keyframe := append(actors{demo}, start...)
+
+	replay := &rocket.Replay{Objects: objects, Frames: []rocket.NetworkFrame{
+		{Time: 5, Actors: start},
+		{Time: 5.1, Delta: 0.1, Actors: actors{update(boost, objects[10], link(car1)), at(car2, 3)}},
+		{Time: 5.15, Delta: 0.05, Actors: actors{update(car1, objects[6], link(player1))}},
+		{Time: 5.2, Delta: 0.05, Actors: actors{
+			update(boost, objects[11], byte(1)), update(car2, objects[6], none), demo, at(car2, 4),
+		}},
+		{Time: 5.3, Delta: 0.1, Actors: append(keyframe, at(car2, 5))},
+		{Time: 5.4, Delta: 0.1, Actors: actors{
+			update(player2, objects[16], int32(1)), update(ball, objects[15], rocket.Explosion{}),
+		}},
+		{Time: 5.5, Delta: 0.1, Actors: actors{{ActorID: car2, Deleted: true}, {ActorID: player2, Deleted: true}, at(ball, 9)}},
+		// The recording skips ahead, and the victim rejoins with new actors.
+		{Time: 15.5, Actors: append(player(player2, orange, "victim", 2),
+			spawn(car2, objects[0]), at(car2, 7), at(car1, 8), update(car2, objects[6], link(player2)))},
+		{Time: 15.6, Delta: 0.1, Actors: actors{at(car2, 8), update(player2, objects[16], int32(2))}},
+	}}
+	timeline, err := Build(replay)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkTimeline(t, replay, timeline)
+
+	var tracks []string
+	for _, track := range timeline.Tracks {
+		name := "-"
+		if track.Player != nil {
+			name = timeline.Players[*track.Player].Name
+		}
+		tracks = append(tracks, fmt.Sprintf("%s %s %v-%d", track.Kind, name, track.Times, track.End))
+	}
+	if want := []string{
+		"car attacker [0 300]-500", "car attacker [500]-600", "car victim [0 100 200]-200", "ball - [0 300]-400",
+		"car victim [500 600]-600",
+	}; !reflect.DeepEqual(tracks, want) {
+		t.Errorf("got tracks %q, want %q", tracks, want)
+	}
+	if want := []Cut{{Time: 500, Skipped: 10000}}; !reflect.DeepEqual(timeline.Cuts, want) {
+		t.Errorf("got cuts %+v, want %+v", timeline.Cuts, want)
+	}
+	if want := []Demo{{Time: 200, Attacker: 0, Victim: 1}}; !reflect.DeepEqual(timeline.Demos, want) {
+		t.Errorf("got demos %+v, want %+v", timeline.Demos, want)
+	}
+	if want := []Boost{
+		{Time: 150, Player: 0, Amount: 100}, {Time: 200, Player: 0, Amount: 100, Active: true},
+	}; !reflect.DeepEqual(timeline.Boost, want) {
+		t.Errorf("got boost %+v, want %+v", timeline.Boost, want)
+	}
+	if want := []Stats{{Time: 400, Player: 1, Goals: 1}, {Time: 600, Player: 1, Goals: 2}}; !reflect.DeepEqual(timeline.Stats, want) {
+		t.Errorf("got stats %+v, want %+v", timeline.Stats, want)
+	}
+}
+
+func TestBuildStatsUsesNewestLine(t *testing.T) {
+	const old, rejoined = 0, 1
+	id := &rocket.UniqueID{SystemID: 1, RemoteID: uint64(1)}
+	actors := []*actor{{uniqueID: id, start: 0}, {uniqueID: id, start: 2}}
+	s := &scan{stats: map[*actor][]statChange{
+		actors[old]:      {{1, 0, 50}, {3, 0, 50}, {3, 1, 1}}, // Repeated after the player rejoined.
+		actors[rejoined]: {{3, 0, 10}},
+	}}
+	players := newRoster(&Timeline{})
+	players.add(actors[old], nil)
+	got := buildStats(s, players, &frameClock{times: []float64{0, 1, 2, 3}})
+	if want := []Stats{{Time: 1000, Score: 50}, {Time: 3000, Score: 10}}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %+v, want %+v", got, want)
+	}
+}
+
+func TestBuildRejectsReplaysWithoutMovement(t *testing.T) {
+	replay, err := parsers.ParseFile("../../../samples/first.replay", parsers.ParseOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Build(replay); !errors.Is(err, rocket.ErrNetworkNotDecoded) {
+		t.Errorf("undecoded replay: got %v", err)
+	}
+	replay, err = parsers.ParseFile("../../../samples/boxcars/no-frames.replay", parsers.ParseOptions{DecodeNetwork: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Build(replay); !errors.Is(err, ErrNoMovement) {
+		t.Errorf("replay without frames: got %v", err)
+	}
+}

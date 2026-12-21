@@ -1,0 +1,334 @@
+package timeline
+
+import (
+	"errors"
+	"fmt"
+	"math"
+	"sort"
+
+	rocket "github.com/sbauer/go-rocket"
+)
+
+// ErrNoMovement reports that a replay has no cars or balls to show.
+var ErrNoMovement = errors.New("replay contains no movement data")
+
+// Build creates the timeline of a replay parsed with network decoding.
+func Build(replay *rocket.Replay) (*Timeline, error) {
+	trajectories, err := replay.Trajectories()
+	if err != nil {
+		return nil, fmt.Errorf("trajectories: %w", err)
+	}
+	if len(trajectories) == 0 {
+		return nil, ErrNoMovement
+	}
+	match, err := replay.MatchData()
+	if err != nil {
+		return nil, fmt.Errorf("match data: %w", err)
+	}
+
+	clock := newFrameClock(replay.Frames)
+	s := scanFrames(replay)
+	timeline := &Timeline{
+		Version: Version, Map: match.MapName, Duration: clock.ms(len(replay.Frames) - 1),
+		Players: []Player{}, Tracks: []Track{}, Boost: []Boost{}, Stats: []Stats{},
+		Goals: []Goal{}, Demos: []Demo{}, Cuts: append([]Cut{}, clock.cuts...),
+		Clock: append([]Clock{}, s.clock...), Countdown: append([]Countdown{}, s.countdown...),
+		Phases: append([]Phase{}, s.phases...),
+	}
+	for i := range timeline.Clock {
+		timeline.Clock[i].Time = clock.ms(timeline.Clock[i].Time)
+	}
+	for i := range timeline.Countdown {
+		timeline.Countdown[i].Time = clock.ms(timeline.Countdown[i].Time)
+	}
+	for i := range timeline.Phases {
+		timeline.Phases[i].Time = clock.ms(timeline.Phases[i].Time)
+	}
+
+	players := newRoster(timeline)
+	for _, trajectory := range trajectories {
+		current := s.tracked[trajectoryKey{trajectory.ActorID, trajectory.Instance}]
+		if current == nil {
+			return nil, fmt.Errorf("actor %d instance %d has no lifetime", trajectory.ActorID, trajectory.Instance)
+		}
+		tracks := buildTracks(trajectory, current.end, clock)
+		if len(tracks) == 0 {
+			continue
+		}
+		var player, team *int
+		if trajectory.Team != nil {
+			number := int(*trajectory.Team)
+			team = &number
+		}
+		if driver := s.drivers[current]; driver != nil {
+			index := players.add(driver, team)
+			player = &index
+		}
+		for _, track := range tracks {
+			track.Player, track.Team = player, team
+			timeline.Tracks = append(timeline.Tracks, track)
+		}
+	}
+	if len(timeline.Tracks) == 0 {
+		return nil, ErrNoMovement
+	}
+
+	for _, change := range s.boost {
+		if player, ok := players.find(change.player); ok {
+			timeline.Boost = append(timeline.Boost, Boost{
+				Time: clock.ms(change.frame), Player: player,
+				Amount: math.Round(change.amount*10) / 10, Active: change.active,
+			})
+		}
+	}
+	timeline.Boost = dropRepeatedBoost(timeline.Boost)
+	for _, demo := range s.demos {
+		attacker, ok1 := players.find(demo.attacker)
+		victim, ok2 := players.find(demo.victim)
+		if ok1 && ok2 {
+			timeline.Demos = append(timeline.Demos, Demo{clock.ms(demo.frame), attacker, victim})
+		}
+	}
+	timeline.Stats = buildStats(s, players, clock)
+	timeline.Goals, timeline.Score = buildScore(match, s.scores, timeline.Players, clock)
+	return timeline, nil
+}
+
+// roster assigns player indexes. Someone who leaves and rejoins has several
+// player actors but keeps one index.
+type roster struct {
+	timeline *Timeline
+	byActor  map[*actor]int
+	byID     map[string]int
+}
+
+func newRoster(timeline *Timeline) *roster {
+	return &roster{timeline, make(map[*actor]int), make(map[string]int)}
+}
+
+func (r *roster) add(player *actor, team *int) int {
+	index, ok := r.find(player)
+	if !ok {
+		index = len(r.timeline.Players)
+		r.timeline.Players = append(r.timeline.Players, Player{})
+		if key := identity(player); key != "" {
+			r.byID[key] = index
+		}
+	}
+	r.byActor[player] = index
+	r.timeline.Players[index].Name = player.name
+	if team != nil {
+		r.timeline.Players[index].Team = team
+	}
+	return index
+}
+
+func (r *roster) find(player *actor) (int, bool) {
+	if index, ok := r.byActor[player]; ok {
+		return index, true
+	}
+	index, ok := r.byID[identity(player)]
+	return index, ok
+}
+
+// identity returns a key for a player's platform account, or an empty string
+// for bots and others without one.
+func identity(player *actor) string {
+	id := player.uniqueID
+	if id == nil || id.SystemID == 0 {
+		return ""
+	}
+	return fmt.Sprintf("%d/%v/%d", id.SystemID, id.RemoteID, id.LocalID)
+}
+
+// buildTracks splits a trajectory at cuts and quantizes it. Samples after the
+// end frame belong to a car or ball that is no longer visible.
+func buildTracks(trajectory rocket.ActorTrajectory, end int, clock *frameClock) []Track {
+	var tracks []Track
+	samples := trajectory.Samples
+	for len(samples) > 0 && samples[len(samples)-1].Frame > end {
+		samples = samples[:len(samples)-1]
+	}
+	for len(samples) > 0 {
+		segment, count := clock.segments[samples[0].Frame], 1
+		for count < len(samples) && clock.segments[samples[count].Frame] == segment {
+			count++
+		}
+		lastFrame := clock.segmentEnd(samples[0].Frame)
+		if end < lastFrame {
+			lastFrame = end
+		}
+		tracks = append(tracks, buildTrack(string(trajectory.Kind), samples[:count], clock.ms(lastFrame), clock))
+		samples = samples[count:]
+	}
+	return tracks
+}
+
+func buildTrack(kind string, samples []rocket.PositionSample, end int, clock *frameClock) Track {
+	track := Track{Kind: kind, End: end, Times: sampleTimes(samples, clock, end)}
+	for i, sample := range samples {
+		var velocity rocket.Vector3f
+		if sample.LinearVelocity != nil {
+			velocity = *sample.LinearVelocity
+		}
+		rotation := rocket.Quaternion{W: 1}
+		// Spawn positions have no usable rotation, so use the next known one.
+		for _, later := range samples[i:] {
+			if later.Rotation != nil {
+				rotation = *later.Rotation
+				break
+			}
+		}
+		track.Positions = append(track.Positions,
+			round(sample.Position.X), round(sample.Position.Y), round(sample.Position.Z))
+		track.Velocities = append(track.Velocities, round(velocity.X), round(velocity.Y), round(velocity.Z))
+		track.Rotations = append(track.Rotations,
+			round(rotation.X*RotationScale), round(rotation.Y*RotationScale),
+			round(rotation.Z*RotationScale), round(rotation.W*RotationScale))
+	}
+	return track
+}
+
+func round(value float32) int {
+	return int(math.Round(float64(value)))
+}
+
+func dropRepeatedBoost(changes []Boost) []Boost {
+	last := make(map[int]Boost)
+	kept := []Boost{}
+	for _, change := range changes {
+		previous, ok := last[change.Player]
+		if ok && previous.Amount == change.Amount && previous.Active == change.Active {
+			continue
+		}
+		last[change.Player] = change
+		kept = append(kept, change)
+	}
+	return kept
+}
+
+// buildStats returns each player's scoreboard lines. When someone rejoins, the
+// game starts a new line and can keep repeating the old one, so only the newest
+// line counts.
+func buildStats(s *scan, players *roster, clock *frameClock) []Stats {
+	lines := make(map[int][]*actor)
+	for player := range s.stats {
+		if index, ok := players.find(player); ok {
+			lines[index] = append(lines[index], player)
+		}
+	}
+	stats := []Stats{}
+	for player, actors := range lines {
+		sort.Slice(actors, func(i, j int) bool { return actors[i].start < actors[j].start })
+		for i, line := range actors {
+			changes := s.stats[line]
+			if i+1 < len(actors) {
+				replaced := actors[i+1].start
+				changes = changes[:sort.Search(len(changes), func(j int) bool { return changes[j].frame >= replaced })]
+			}
+			var values, reported [5]int
+			for j, change := range changes {
+				values[change.field] = change.value
+				if j+1 < len(changes) && changes[j+1].frame == change.frame || values == reported {
+					continue
+				}
+				reported = values
+				stats = append(stats, Stats{
+					Time: clock.ms(change.frame), Player: player,
+					Score: values[0], Goals: values[1], Assists: values[2], Saves: values[3], Shots: values[4],
+				})
+			}
+		}
+	}
+	sort.Slice(stats, func(i, j int) bool {
+		if stats[i].Time != stats[j].Time {
+			return stats[i].Time < stats[j].Time
+		}
+		return stats[i].Player < stats[j].Player
+	})
+	return stats
+}
+
+// maxGoalFrameError is how far a goal in the replay header can be from the
+// matching score change in the frames.
+const maxGoalFrameError = 5
+
+// buildScore combines the goals in the replay header with the score changes in
+// its frames. A goal on the last frame can be missing from the frames.
+func buildScore(match rocket.MatchData, changes []teamScore, players []Player, clock *frameClock) ([]Goal, []Score) {
+	last := len(clock.times) - 1
+	goals, scores := []Goal{}, []Score{{}}
+	var totals [2]int
+	set := func(frame, team, score int) {
+		if totals[team] == score {
+			return
+		}
+		totals[team] = score
+		next := Score{clock.ms(frame), totals[0], totals[1]}
+		if n := len(scores) - 1; scores[n].Time == next.Time {
+			scores[n] = next
+		} else {
+			scores = append(scores, next)
+		}
+	}
+
+	var scored []teamScore
+	for _, change := range changes {
+		if change.score > totals[change.team] {
+			scored = append(scored, change)
+		}
+		set(change.frame, change.team, change.score)
+	}
+	for _, final := range []struct {
+		team  int
+		score *int32
+	}{{0, match.Team0Score}, {1, match.Team1Score}} {
+		if final.score != nil && int(*final.score) > totals[final.team] {
+			set(last, final.team, int(*final.score))
+		}
+	}
+
+	for _, goal := range match.Goals {
+		if goal.PlayerTeam < 0 || goal.PlayerTeam > 1 {
+			continue
+		}
+		frame, team := int(goal.Frame), int(goal.PlayerTeam)
+		for _, change := range scored {
+			if difference := change.frame - frame; change.team == team &&
+				difference >= -maxGoalFrameError && difference <= maxGoalFrameError {
+				frame = change.frame
+				break
+			}
+		}
+		if frame > last {
+			frame = last
+		}
+		if frame < 0 {
+			frame = 0
+		}
+		goals = append(goals, Goal{clock.ms(frame), team, goal.PlayerName, scorer(players, goal.PlayerName, team)})
+	}
+	if len(match.Goals) == 0 {
+		for _, change := range scored {
+			goals = append(goals, Goal{Time: clock.ms(change.frame), Team: change.team})
+		}
+	}
+	sort.SliceStable(goals, func(i, j int) bool { return goals[i].Time < goals[j].Time })
+	return goals, scores
+}
+
+// scorer finds a player by name and team, or returns nil if that is ambiguous.
+func scorer(players []Player, name string, team int) *int {
+	var found *int
+	for i, player := range players {
+		if player.Name != name || player.Team == nil || *player.Team != team {
+			continue
+		}
+		if found != nil {
+			return nil
+		}
+		index := i
+		found = &index
+	}
+	return found
+}
