@@ -57,7 +57,8 @@ type ActorReplication struct {
 type SpawnedActor struct {
 	NameIndex   *int32
 	ObjectIndex int32
-	Location    *Vector3i
+	Kind        TrajectoryKind // Car or ball, or empty for any other class.
+	Location    *Vector3i      // In Unreal units.
 	Rotation    *Rotation
 }
 

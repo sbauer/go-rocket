@@ -73,15 +73,15 @@ func assertFirstFixtureAttributes(t *testing.T, replay *rocket.Replay) {
 		}},
 		{0, "TAGame.Car_TA:TeamPaint", rocket.TeamPaint{Team: 1, PrimaryColor: 33, PrimaryFinish: 270, AccentFinish: 270}},
 		{128, "TAGame.VehiclePickup_TA:NewReplicatedPickupData", rocket.PickupNew{Instigator: &instigator, PickedUp: 1}},
-		{149, "TAGame.CarComponent_Dodge_TA:DodgeTorque", rocket.Vector3f{X: 0.02, Y: 2.24}},
+		{149, "TAGame.CarComponent_Dodge_TA:DodgeTorque", rocket.Vector3f{X: 2, Y: 224}},
 		{828, "TAGame.GameEvent_Soccar_TA:ReplicatedStatEvent", rocket.StatEvent{ObjectIndex: 354}},
 		{828, "TAGame.Ball_TA:ReplicatedExplosionDataExtended", rocket.ExtendedExplosion{
-			Explosion:      rocket.Explosion{Source: rocket.ActiveActor{ActorID: 355}, Location: rocket.Vector3f{X: 1.87, Y: -51.95, Z: 5.36}},
+			Explosion:      rocket.Explosion{Source: rocket.ActiveActor{ActorID: 355}, Location: rocket.Vector3f{X: 187, Y: -5195, Z: 536}},
 			SecondaryActor: rocket.ActiveActor{Active: true, ActorID: 2},
 		}},
 		{1418, "TAGame.Car_TA:ReplicatedDemolish", rocket.Demolition{
 			Attacker: rocket.ActiveActor{ActorID: -1}, Victim: rocket.ActiveActor{Active: true, ActorID: 101},
-			VictimVelocity: rocket.Vector3f{X: -9, Y: 20.94, Z: -3.05},
+			VictimVelocity: rocket.Vector3f{X: -900, Y: 2094, Z: -305},
 		}},
 	} {
 		found := false
@@ -362,7 +362,15 @@ func TestNetworkCameraVersions(t *testing.T) {
 }
 
 func TestNetworkRigidBodyVersions(t *testing.T) {
-	for _, netVersion := range []int{6, 7} {
+	for _, tt := range []struct {
+		netVersion              int
+		location, linear, angle rocket.Vector3f
+	}{
+		{2, rocket.Vector3f{X: 100, Y: -200, Z: 300}, rocket.Vector3f{Y: 10, Z: -20}, rocket.Vector3f{X: -10, Z: 20}},
+		{5, rocket.Vector3f{X: 1, Y: -2, Z: 3}, rocket.Vector3f{Y: 1, Z: -2}, rocket.Vector3f{X: -1, Z: 2}},
+		{7, rocket.Vector3f{X: 1, Y: -2, Z: 3}, rocket.Vector3f{Y: 1, Z: -2}, rocket.Vector3f{X: -1, Z: 2}},
+	} {
+		netVersion := tt.netVersion
 		t.Run(fmt.Sprint(netVersion), func(t *testing.T) {
 			writer := attributeTestWriter()
 			writer.write(0, 1)
@@ -386,9 +394,9 @@ func TestNetworkRigidBodyVersions(t *testing.T) {
 				t.Fatal(err)
 			}
 			body := value.(rocket.RigidBodyState)
-			if body.Sleeping || body.Location != (rocket.Vector3f{X: 1, Y: -2, Z: 3}) ||
-				body.LinearVelocity == nil || *body.LinearVelocity != (rocket.Vector3f{Y: 1, Z: -2}) ||
-				body.AngularVelocity == nil || *body.AngularVelocity != (rocket.Vector3f{X: -1, Z: 2}) {
+			if body.Sleeping || body.Location != tt.location ||
+				body.LinearVelocity == nil || *body.LinearVelocity != tt.linear ||
+				body.AngularVelocity == nil || *body.AngularVelocity != tt.angle {
 				t.Fatalf("unexpected body: %+v", body)
 			}
 			if netVersion < 7 {
@@ -538,7 +546,7 @@ func TestNetworkAdditionalAttributeTypes(t *testing.T) {
 			writer := attributeTestWriter()
 			writer.vector(10, 100, -200, 300)
 			writer.write(1, 1)
-			assertNetworkAttribute(t, attributeTestDecoder(writer, header), name, rocket.Vector3f{X: 1, Y: -2, Z: 3})
+			assertNetworkAttribute(t, attributeTestDecoder(writer, header), name, rocket.Vector3f{X: 100, Y: -200, Z: 300})
 		}
 		writer := attributeTestWriter()
 		writer.write(1, 1)

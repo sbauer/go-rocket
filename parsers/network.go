@@ -213,6 +213,7 @@ func (decoder *networkDecoder) readSpawn() (*rocket.SpawnedActor, *classAttribut
 	if err != nil {
 		return nil, nil, err
 	}
+	spawn.Kind = trajectoryKindForAttributes(attributes)
 	location, rotation, err := spawnTrajectoryForAttributes(attributes)
 	if err != nil {
 		return nil, nil, err
@@ -274,4 +275,29 @@ func knownSpawnTrajectory(class string) (location, rotation, ok bool) {
 		class = parent
 	}
 	return false, false, false
+}
+
+// trajectoryKindForAttributes identifies cars and balls by class ancestry,
+// falling back to the replay's resolved NetCache parent chain.
+func trajectoryKindForAttributes(attributes *classAttributes) rocket.TrajectoryKind {
+	for current := attributes; current != nil; current = current.parent {
+		if kind := trajectoryKind(current.className); kind != "" {
+			return kind
+		}
+	}
+	return ""
+}
+
+// trajectoryKind identifies cars and balls by their class ancestry.
+func trajectoryKind(class string) rocket.TrajectoryKind {
+	for class != "" {
+		switch class {
+		case "TAGame.Car_TA":
+			return rocket.TrajectoryKindCar
+		case "TAGame.Ball_TA":
+			return rocket.TrajectoryKindBall
+		}
+		class = knownClassParents[class]
+	}
+	return ""
 }

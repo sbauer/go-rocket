@@ -68,9 +68,12 @@ package.
 - Class indices and network caches.
 - The raw, undecoded network stream in `Replay.NetworkData`.
 - When requested, `Replay.Frames` contains actor spawns, deletions, and attribute updates in stream order.
-- `Replay.Trajectories()` derives time- and frame-indexed position samples for
-  car and ball actors from decoded frames. It records only known spawn and
-  rigid-body positions; actor ID reuse starts a new trajectory.
+- `Replay.Trajectories()` derives car and ball movement from decoded frames:
+  position, rotation, and velocity samples by time and frame, with the player and
+  team for each car. It records only known states, in Unreal units. A trajectory
+  lasts for one actor's lifetime, so cars start a new one after a kickoff or
+  demolition. If the network data was not decoded, it returns
+  `rocket.ErrNetworkNotDecoded`.
 
 Replay text is decoded as UTF-16 or Windows-1252; identifiers use UTF-8.
 Strings are returned without their serialized null terminators.
