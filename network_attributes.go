@@ -1,17 +1,23 @@
 package rocket
 
-// Vector3f contains packed network-vector components divided by 100.
+// Vector3f contains the components of a network vector. Positions are in Unreal
+// units and linear velocities in Unreal units per second, except that
+// WeldedInfo.Offset, AppliedDamage.Position, DamageState.BallPosition, and the
+// ball's AirResistance are the packed components divided by 100, a scale that
+// has not been verified.
 type Vector3f struct {
 	X, Y, Z float32
 }
 
-// Quaternion represents a replicated orientation. Before network version 7,
-// only X, Y, and Z are encoded; W is zero.
+// Quaternion represents a replicated orientation. Before network version 7 it
+// is not a quaternion: X, Y, and Z hold negated pitch, yaw, and roll in
+// half-turns, and W is zero. Replay.Trajectories converts both forms.
 type Quaternion struct {
 	X, Y, Z, W float32
 }
 
 // RigidBodyState contains a position, orientation, and optional velocities.
+// AngularVelocity is in hundredths of a radian per second.
 type RigidBodyState struct {
 	Sleeping        bool
 	Location        Vector3f

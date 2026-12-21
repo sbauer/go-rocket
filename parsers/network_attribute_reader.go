@@ -81,13 +81,14 @@ func (bits *attributeBits) optionalInt32() *int32 {
 	return &value
 }
 
-func (bits *attributeBits) vector(netVersion int) rocket.Vector3f {
+// vector reads a packed vector whose components are scaled up by scale.
+func (bits *attributeBits) vector(netVersion int, scale float32) rocket.Vector3f {
 	if bits.err != nil {
 		return rocket.Vector3f{}
 	}
 	value, err := bits.reader.readVector3i(netVersion)
 	bits.err = err
-	return rocket.Vector3f{X: float32(value.X) / 100, Y: float32(value.Y) / 100, Z: float32(value.Z) / 100}
+	return rocket.Vector3f{X: float32(value.X) / scale, Y: float32(value.Y) / scale, Z: float32(value.Z) / scale}
 }
 
 func (bits *attributeBits) rotation() rocket.Rotation {

@@ -1,11 +1,13 @@
 package rocket_test
 
 import (
+	"errors"
+	"math"
+	"reflect"
 	"testing"
 
 	rocket "github.com/sbauer/go-rocket"
 	"github.com/sbauer/go-rocket/parsers"
-	"github.com/sbauer/go-rocket/source"
 )
 
 func TestReplayTrajectories(t *testing.T) {
@@ -20,9 +22,9 @@ func TestReplayTrajectories(t *testing.T) {
 				Time: 1,
 				Actors: []rocket.ActorReplication{
 					{ActorID: 1, Spawn: &rocket.SpawnedActor{
-						ObjectIndex: 0, Location: &rocket.Vector3i{X: 100, Y: -200, Z: 300},
+						ObjectIndex: 0, Kind: rocket.TrajectoryKindCar, Location: &rocket.Vector3i{X: 1, Y: -2, Z: 3},
 					}},
-					{ActorID: 2, Spawn: &rocket.SpawnedActor{ObjectIndex: 1}},
+					{ActorID: 2, Spawn: &rocket.SpawnedActor{ObjectIndex: 1, Kind: rocket.TrajectoryKindBall}},
 					{ActorID: 3, Spawn: &rocket.SpawnedActor{ObjectIndex: 2}},
 				},
 			},
@@ -42,7 +44,7 @@ func TestReplayTrajectories(t *testing.T) {
 				Time: 3,
 				Actors: []rocket.ActorReplication{
 					{ActorID: 2, Spawn: &rocket.SpawnedActor{
-						ObjectIndex: 1, Location: &rocket.Vector3i{X: 1000},
+						ObjectIndex: 1, Kind: rocket.TrajectoryKindBall, Location: &rocket.Vector3i{X: 10},
 					}},
 				},
 			},
@@ -95,29 +97,235 @@ func TestReplayTrajectoriesRejectInvalidSpawnObjectIndex(t *testing.T) {
 	}
 }
 
-func TestReplayTrajectoriesFromFixture(t *testing.T) {
-	replay, err := parsers.ParseWithOptions(source.FromFile("samples/first.replay"),
-		parsers.ParseOptions{DecodeNetwork: true})
-	if err != nil {
-		t.Fatal(err)
+func TestReplayTrajectoriesContinueAcrossKeyframes(t *testing.T) {
+	first, second := int32(4), int32(5)
+	spawn := func(name *int32, x int32) *rocket.SpawnedActor {
+		return &rocket.SpawnedActor{NameIndex: name, Kind: rocket.TrajectoryKindBall, Location: &rocket.Vector3i{X: x}}
+	}
+	body := func(x float32) []rocket.AttributeUpdate {
+		return []rocket.AttributeUpdate{{Value: rocket.RigidBodyState{Location: rocket.Vector3f{X: x}}}}
+	}
+	replay := &rocket.Replay{
+		Objects: []string{"Archetypes.Ball.Ball_Default"},
+		Frames: []rocket.NetworkFrame{
+			// The rigid body replaces the spawn position from the same frame.
+			{Time: 1, Actors: []rocket.ActorReplication{{Spawn: spawn(&first, 1)}, {Attributes: body(2)}}},
+			// A repeated spawn of a live actor has a stale position.
+			{Time: 2, Actors: []rocket.ActorReplication{{Spawn: spawn(&first, 1)}}},
+			{Time: 3, Actors: []rocket.ActorReplication{{Attributes: body(3)}}},
+			// A different name is a different actor, even without a deletion.
+			{Time: 4, Actors: []rocket.ActorReplication{{Spawn: spawn(&second, 9)}}},
+		},
 	}
 	trajectories, err := replay.Trajectories()
 	if err != nil {
 		t.Fatal(err)
 	}
-	var cars, balls, samples int
+	var got [][2]float32
 	for _, trajectory := range trajectories {
-		samples += len(trajectory.Samples)
-		switch trajectory.Kind {
-		case rocket.TrajectoryKindCar:
-			cars++
-		case rocket.TrajectoryKindBall:
-			balls++
+		for _, sample := range trajectory.Samples {
+			got = append(got, [2]float32{sample.Time, sample.Position.X})
 		}
 	}
-	if cars == 0 || balls == 0 || samples == 0 {
-		t.Fatalf("fixture yielded cars=%d balls=%d samples=%d", cars, balls, samples)
+	want := [][2]float32{{1, 2}, {3, 3}, {4, 9}}
+	if len(trajectories) != 2 || trajectories[1].Instance != 1 || !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %v in %d trajectories, want %v in 2", got, len(trajectories), want)
 	}
+}
+
+func TestReplayTrajectoriesLinkPlayers(t *testing.T) {
+	const car, player, team = 1, 2, 3
+	replay := &rocket.Replay{
+		Objects: []string{
+			"Archetypes.Car.Car_Default", "TAGame.Default__PRI_TA", "Archetypes.Teams.Team1",
+			"Engine.Pawn:PlayerReplicationInfo", "Engine.PlayerReplicationInfo:PlayerName",
+			"Engine.PlayerReplicationInfo:UniqueId", "Engine.PlayerReplicationInfo:Team",
+		},
+		Frames: []rocket.NetworkFrame{
+			{Actors: []rocket.ActorReplication{
+				{ActorID: car, Spawn: &rocket.SpawnedActor{Kind: rocket.TrajectoryKindCar}},
+				{ActorID: car, Attributes: []rocket.AttributeUpdate{
+					{ObjectIndex: 3, Value: rocket.ActiveActor{Active: true, ActorID: player}},
+				}},
+			}},
+			// The player and team arrive after the car that refers to them.
+			{Actors: []rocket.ActorReplication{
+				{ActorID: player, Spawn: &rocket.SpawnedActor{ObjectIndex: 1}},
+				{ActorID: player, Attributes: []rocket.AttributeUpdate{
+					{ObjectIndex: 4, Value: "driver"},
+					{ObjectIndex: 5, Value: rocket.UniqueID{SystemID: 1, RemoteID: uint64(7)}},
+					{ObjectIndex: 6, Value: rocket.ActiveActor{Active: true, ActorID: team}},
+				}},
+				{ActorID: team, Spawn: &rocket.SpawnedActor{ObjectIndex: 2}},
+			}},
+			// Leaving the match must not erase what was known.
+			{Actors: []rocket.ActorReplication{
+				{ActorID: car, Attributes: []rocket.AttributeUpdate{{ObjectIndex: 3, Value: rocket.ActiveActor{ActorID: -1}}}},
+				{ActorID: player, Attributes: []rocket.AttributeUpdate{{ObjectIndex: 6, Value: rocket.ActiveActor{ActorID: -1}}}},
+				{ActorID: player, Deleted: true},
+			}},
+		},
+	}
+	trajectories, err := replay.Trajectories()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(trajectories) != 1 {
+		t.Fatalf("got %d trajectories, want 1", len(trajectories))
+	}
+	want := &rocket.TrajectoryPlayer{
+		ActorID: player, Name: "driver", UniqueID: &rocket.UniqueID{SystemID: 1, RemoteID: uint64(7)},
+	}
+	got := trajectories[0]
+	if !reflect.DeepEqual(got.Player, want) || got.Team == nil || *got.Team != 1 {
+		t.Fatalf("got player %+v team %v, want %+v on team 1", got.Player, got.Team, want)
+	}
+}
+
+func TestReplayTrajectoriesRequireDecodedNetwork(t *testing.T) {
+	replay, err := parsers.ParseFile("samples/first.replay", parsers.ParseOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := replay.Trajectories(); !errors.Is(err, rocket.ErrNetworkNotDecoded) {
+		t.Fatalf("got %v, want ErrNetworkNotDecoded", err)
+	}
+	for _, options := range []parsers.ParseOptions{{}, {DecodeNetwork: true}} {
+		replay, err := parsers.ParseFile("samples/boxcars/no-frames.replay", options)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if trajectories, err := replay.Trajectories(); err != nil || len(trajectories) != 0 {
+			t.Fatalf("replay without network data: got %d trajectories, %v", len(trajectories), err)
+		}
+	}
+}
+
+// The fixtures cover each rigid-body encoding: 07e9 and 7083 have whole-unit
+// positions and Euler rotations, and the rest have current ones. Every kickoff
+// has a new ball and new cars, and demolished cars respawn as new actors.
+func TestReplayTrajectoriesFromFixtures(t *testing.T) {
+	for _, tt := range []struct {
+		name          string
+		cars, balls   int
+		width, length float64
+		players       map[string]int32
+	}{
+		{"first", 8, 2, 4096, 6000, map[string]int32{
+			"AverageJoeMomma1": 0, "drwfan1926": 0, "Tokyno23": 1, "public.void": 1,
+		}},
+		{"boxcars/07e9", 1, 1, 2967, 3581, map[string]int32{"Nadir": 1}},
+		{"boxcars/7083", 44, 10, 2967, 3581, map[string]int32{
+			"Beast": 0, "Leon": 0, "Pringles": 0, "Wolfman": 0, "zedomarG&K": 0, "Nutzlich": 1, "Vestral": 1,
+		}},
+		{"boxcars/d52eb", 36, 9, 4096, 6000, map[string]int32{
+			"Fryzigg": 0, "[ZSU] RyanTheHawaiianSeaLion": 0, "FunFactJac": 1, "Mungo DJ": 1,
+		}},
+		{"boxcars/MaxNumJumps", 17, 7, 4096, 6000, map[string]int32{"Jester": 0, "rgewfewfd": 1}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			replay, err := parsers.ParseFile("samples/"+tt.name+".replay", parsers.ParseOptions{DecodeNetwork: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			trajectories, err := replay.Trajectories()
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			var cars, balls, driving, aligned int
+			var maxX, maxY, maxSpeed float64
+			players := make(map[string]int32)
+			for _, trajectory := range trajectories {
+				isCar := trajectory.Kind == rocket.TrajectoryKindCar
+				if isCar {
+					cars++
+					if trajectory.Player == nil || trajectory.Player.Name == "" {
+						t.Fatalf("car %d instance %d has no player", trajectory.ActorID, trajectory.Instance)
+					}
+					// A car can be gone before its player joins a team.
+					if trajectory.Team != nil {
+						players[trajectory.Player.Name] = *trajectory.Team
+					} else if len(trajectory.Samples) > 1 {
+						t.Errorf("car %d instance %d has no team", trajectory.ActorID, trajectory.Instance)
+					}
+				} else {
+					balls++
+				}
+				for i, sample := range trajectory.Samples {
+					if i > 0 && sample.Frame <= trajectory.Samples[i-1].Frame {
+						t.Fatalf("actor %d has two samples for frame %d", trajectory.ActorID, sample.Frame)
+					}
+					maxX = math.Max(maxX, math.Abs(float64(sample.Position.X)))
+					maxY = math.Max(maxY, math.Abs(float64(sample.Position.Y)))
+					if !isCar || sample.LinearVelocity == nil {
+						continue
+					}
+					q, v := sample.Rotation, sample.LinearVelocity
+					speed := length(*v)
+					maxSpeed = math.Max(maxSpeed, speed)
+					// A car driving fast on the floor is upright and faces its direction of travel.
+					if sample.Position.Z < 25 && speed > 1500 && math.Abs(float64(v.Z)) < 50 {
+						driving++
+						forward := rocket.Vector3f{X: 1 - 2*(q.Y*q.Y+q.Z*q.Z), Y: 2 * (q.X*q.Y + q.W*q.Z), Z: 2 * (q.X*q.Z - q.W*q.Y)}
+						up := 1 - 2*(q.X*q.X+q.Y*q.Y)
+						if float64(forward.X*v.X+forward.Y*v.Y+forward.Z*v.Z) > 0.9*speed && up > 0.9 {
+							aligned++
+						}
+					}
+				}
+			}
+			if cars != tt.cars || balls != tt.balls {
+				t.Errorf("got %d cars and %d balls, want %d and %d", cars, balls, tt.cars, tt.balls)
+			}
+			if !reflect.DeepEqual(players, tt.players) {
+				t.Errorf("got players %v, want %v", players, tt.players)
+			}
+			if maxX > tt.width || maxY > tt.length || maxY < tt.length*0.9 {
+				t.Errorf("positions reach %.0f by %.0f on a %.0f by %.0f field", maxX, maxY, tt.width, tt.length)
+			}
+			if maxSpeed < 1400 || maxSpeed > 2301 {
+				t.Errorf("top car speed is %.0f, want at most the game's limit of 2300", maxSpeed)
+			}
+			if tt.name != "boxcars/07e9" && driving < 100 || aligned*100 < driving*95 {
+				t.Errorf("%d of %d driving samples face their direction of travel", aligned, driving)
+			}
+		})
+	}
+}
+
+func TestReplayTrajectoriesConvertLegacyRotation(t *testing.T) {
+	for _, tt := range []struct {
+		name     string
+		rotation rocket.Quaternion
+		want     rocket.Quaternion
+	}{
+		{"yaw", rocket.Quaternion{Y: 0.5}, rocket.Quaternion{Z: math.Sqrt2 / 2, W: math.Sqrt2 / 2}},
+		{"pitch up", rocket.Quaternion{X: -0.5}, rocket.Quaternion{Y: -math.Sqrt2 / 2, W: math.Sqrt2 / 2}},
+		{"roll", rocket.Quaternion{Z: 0.5}, rocket.Quaternion{X: -math.Sqrt2 / 2, W: math.Sqrt2 / 2}},
+	} {
+		replay := &rocket.Replay{
+			HeaderInfo: &rocket.ReplayHeader{NetVersion: 6},
+			Objects:    []string{"Archetypes.Car.Car_Default"},
+			Frames: []rocket.NetworkFrame{{Actors: []rocket.ActorReplication{
+				{Spawn: &rocket.SpawnedActor{Kind: rocket.TrajectoryKindCar}},
+				{Attributes: []rocket.AttributeUpdate{{Value: rocket.RigidBodyState{Rotation: tt.rotation}}}},
+			}}},
+		}
+		trajectories, err := replay.Trajectories()
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := trajectories[0].Samples[0].Rotation
+		if math.Abs(float64(got.X-tt.want.X))+math.Abs(float64(got.Y-tt.want.Y))+
+			math.Abs(float64(got.Z-tt.want.Z))+math.Abs(float64(got.W-tt.want.W)) > 1e-5 {
+			t.Errorf("%s: got %+v, want %+v", tt.name, *got, tt.want)
+		}
+	}
+}
+
+func length(v rocket.Vector3f) float64 {
+	return math.Sqrt(float64(v.X*v.X + v.Y*v.Y + v.Z*v.Z))
 }
 
 func TestNilReplayTrajectories(t *testing.T) {

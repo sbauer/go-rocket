@@ -269,6 +269,23 @@ func TestSpawnTrajectoryClasses(t *testing.T) {
 	}
 }
 
+func TestTrajectoryKindUsesClassAncestry(t *testing.T) {
+	for class, want := range map[string]rocket.TrajectoryKind{
+		"TAGame.Car_TA":              rocket.TrajectoryKindCar,
+		"TAGame.Ball_TA":             rocket.TrajectoryKindBall,
+		"TAGame.Ball_Breakout_TA":    rocket.TrajectoryKindBall,
+		"TAGame.Ball_Trajectory_TA":  rocket.TrajectoryKindBall,
+		"TAGame.CarComponent_TA":     "",
+		"TAGame.RBActor_TA":          "",
+		"TAGame.Ball_Spawner_TA":     "", // Spawns balls but is not one.
+		"TAGame.BallKeepUpComponent": "",
+	} {
+		if got := trajectoryKind(class); got != want {
+			t.Errorf("%s: got %q, want %q", class, got, want)
+		}
+	}
+}
+
 func TestDecodeNetworkErrors(t *testing.T) {
 	t.Run("unknown actor", func(t *testing.T) {
 		writer := &networkTestWriter{}

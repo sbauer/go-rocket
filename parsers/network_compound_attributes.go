@@ -15,8 +15,10 @@ func (decoder *networkDecoder) readStructuredAttribute(name string) (interface{}
 	case "TAGame.RBActor_TA:ReplicatedRBState":
 		value = decoder.rigidBody(bits)
 	case "TAGame.Ball_TA:AirResistance", "TAGame.CarComponent_Dodge_TA:DodgeImpulse",
-		"TAGame.CarComponent_Dodge_TA:DodgeTorque", "TAGame.CarComponent_DoubleJump_TA:DoubleJumpImpulse":
-		value = bits.vector(netVersion)
+		"TAGame.CarComponent_DoubleJump_TA:DoubleJumpImpulse":
+		value = bits.vector(netVersion, 100)
+	case "TAGame.CarComponent_Dodge_TA:DodgeTorque":
+		value = bits.vector(netVersion, 1)
 	case "Engine.Actor:Rotation":
 		value = bits.rotation()
 	case "TAGame.CameraSettingsActor_TA:ProfileSettings", "TAGame.PRI_TA:CameraSettings":
@@ -112,18 +114,18 @@ func (decoder *networkDecoder) readStructuredAttribute(name string) (interface{}
 		}
 	case "TAGame.RBActor_TA:WeldedInfo":
 		value = rocket.WeldedInfo{
-			Actor: bits.activeActor(), Offset: bits.vector(netVersion),
+			Actor: bits.activeActor(), Offset: bits.vector(netVersion, 100),
 			Mass: bits.float32(), Rotation: bits.rotation(),
 		}
 	case "TAGame.Ball_Breakout_TA:AppliedDamage":
 		value = rocket.AppliedDamage{
-			ID: bits.byte(), Position: bits.vector(netVersion),
+			ID: bits.byte(), Position: bits.vector(netVersion, 100),
 			DamageIndex: bits.int32(), TotalDamage: bits.int32(),
 		}
 	case "TAGame.BreakOutActor_Platform_TA:DamageState":
 		value = rocket.DamageState{
 			TileState: bits.byte(), Damaged: bits.boolean(), Offender: bits.int32(),
-			BallPosition: bits.vector(netVersion), DirectHit: bits.boolean(), Flag: bits.boolean(),
+			BallPosition: bits.vector(netVersion, 100), DirectHit: bits.boolean(), Flag: bits.boolean(),
 		}
 	case "TAGame.Car_KnockOut_TA:ReplicatedImpulse":
 		value = rocket.Impulse{CompressedRotation: bits.int32(), Speed: bits.float32()}
@@ -140,13 +142,19 @@ func (decoder *networkDecoder) readStructuredAttribute(name string) (interface{}
 
 func (decoder *networkDecoder) rigidBody(bits *attributeBits) rocket.RigidBodyState {
 	netVersion := decoder.replay.HeaderInfo.NetVersion
+	// Rigid bodies gained precision between network versions 2 and 5. No known
+	// replays use versions 3 or 4, so their scale is unverified.
+	positionScale, velocityScale := float32(100), float32(100)
+	if netVersion < 5 {
+		positionScale, velocityScale = 1, 10
+	}
 	body := rocket.RigidBodyState{
 		Sleeping: bits.boolean(),
-		Location: bits.vector(netVersion),
+		Location: bits.vector(netVersion, positionScale),
 		Rotation: bits.quaternion(netVersion),
 	}
 	if !body.Sleeping && bits.err == nil {
-		linear, angular := bits.vector(netVersion), bits.vector(netVersion)
+		linear, angular := bits.vector(netVersion, velocityScale), bits.vector(netVersion, velocityScale)
 		body.LinearVelocity, body.AngularVelocity = &linear, &angular
 	}
 	return body
@@ -174,7 +182,7 @@ func (decoder *networkDecoder) demolition(bits *attributeBits) rocket.Demolition
 	netVersion := decoder.replay.HeaderInfo.NetVersion
 	return rocket.Demolition{
 		Attacker: bits.activeActor(), Victim: bits.activeActor(),
-		AttackerVelocity: bits.vector(netVersion), VictimVelocity: bits.vector(netVersion),
+		AttackerVelocity: bits.vector(netVersion, 1), VictimVelocity: bits.vector(netVersion, 1),
 	}
 }
 
@@ -183,10 +191,10 @@ func (decoder *networkDecoder) demolitionExtended(bits *attributeBits) rocket.De
 	return rocket.DemolitionExtended{
 		AttackerPRI: bits.activeActor(), SelfDemo: bits.activeActor(), SelfDemolish: bits.boolean(),
 		GoalExplosionOwner: bits.activeActor(), Attacker: bits.activeActor(), Victim: bits.activeActor(),
-		AttackerVelocity: bits.vector(netVersion), VictimVelocity: bits.vector(netVersion),
+		AttackerVelocity: bits.vector(netVersion, 1), VictimVelocity: bits.vector(netVersion, 1),
 	}
 }
 
 func (decoder *networkDecoder) explosion(bits *attributeBits) rocket.Explosion {
-	return rocket.Explosion{Source: bits.activeActor(), Location: bits.vector(decoder.replay.HeaderInfo.NetVersion)}
+	return rocket.Explosion{Source: bits.activeActor(), Location: bits.vector(decoder.replay.HeaderInfo.NetVersion, 1)}
 }
