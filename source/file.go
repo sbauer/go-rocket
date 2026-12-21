@@ -1,7 +1,6 @@
 package source
 
 import (
-	"bufio"
 	"bytes"
 	"io"
 	"io/ioutil"
@@ -10,11 +9,8 @@ import (
 
 // FileSource represents a replay from a file system
 type FileSource struct {
-	reader   *bufio.Reader
-	fileName string
-	valid    bool
-	file     os.File
-	error    error
+	reader *bytes.Reader
+	error  error
 }
 
 // Error returns an error if present
@@ -23,27 +19,28 @@ func (fileSource *FileSource) Error() error {
 }
 
 func (fileSource *FileSource) Reader() io.Reader {
+	if fileSource.reader == nil {
+		return nil
+	}
 	return fileSource.reader
 }
 
 // FromFile returns a source for a requested file
 func FromFile(fileName string) Source {
-	source := &FileSource{fileName: fileName}
+	source := &FileSource{}
 	file, err := os.Open(fileName)
-
 	if err != nil {
 		source.error = err
-	} else {
-		defer file.Close()
+		return source
+	}
+	defer file.Close()
 
-		data, readError := ioutil.ReadAll(file)
-
-		if readError != nil {
-			source.error = readError
-		}
-
-		source.reader = bufio.NewReader(bytes.NewReader(data))
+	data, readError := ioutil.ReadAll(file)
+	if readError != nil {
+		source.error = readError
+		return source
 	}
 
+	source.reader = bytes.NewReader(data)
 	return source
 }
