@@ -55,9 +55,12 @@ func decodeNetwork(replay *rocket.Replay) ([]rocket.NetworkFrame, error) {
 	}
 	frames := make([]rocket.NetworkFrame, 0)
 	for index := int32(0); index < numFrames; index++ {
-		frame, err := decoder.readFrame()
+		frame, done, err := decoder.readFrame()
 		if err != nil {
 			return nil, fmt.Errorf("frame %d: %w", index, err)
+		}
+		if done {
+			break
 		}
 		frames = append(frames, frame)
 	}
@@ -79,40 +82,56 @@ func networkIntProperty(replay *rocket.Replay, name string, fallback int32) (int
 	return value, nil
 }
 
-func (decoder *networkDecoder) readFrame() (rocket.NetworkFrame, error) {
+func (decoder *networkDecoder) readFrame() (rocket.NetworkFrame, bool, error) {
 	time, err := decoder.reader.readFloat32()
 	if err != nil {
-		return rocket.NetworkFrame{}, fmt.Errorf("time: %w", err)
+		return rocket.NetworkFrame{}, false, fmt.Errorf("time: %w", err)
 	}
 	delta, err := decoder.reader.readFloat32()
 	if err != nil {
-		return rocket.NetworkFrame{}, fmt.Errorf("delta: %w", err)
+		return rocket.NetworkFrame{}, false, fmt.Errorf("delta: %w", err)
 	}
 	if math.IsNaN(float64(time)) || math.IsInf(float64(time), 0) || time < 0 {
-		return rocket.NetworkFrame{}, fmt.Errorf("invalid time %v", time)
+		return rocket.NetworkFrame{}, false, fmt.Errorf("invalid time %v", time)
 	}
 	if math.IsNaN(float64(delta)) || math.IsInf(float64(delta), 0) || delta < 0 {
-		return rocket.NetworkFrame{}, fmt.Errorf("invalid delta %v", delta)
+		return rocket.NetworkFrame{}, false, fmt.Errorf("invalid delta %v", delta)
 	}
 	if time == 0 && delta == 0 {
-		return rocket.NetworkFrame{}, fmt.Errorf("end of network data before expected frame count")
+		if decoder.remainingIsTrailingPadding() {
+			return rocket.NetworkFrame{}, true, nil
+		}
+		return rocket.NetworkFrame{}, false, fmt.Errorf("end of network data before expected frame count")
 	}
 
 	frame := rocket.NetworkFrame{Time: time, Delta: delta}
 	for {
 		present, err := decoder.reader.readBit()
 		if err != nil {
-			return rocket.NetworkFrame{}, fmt.Errorf("actor presence: %w", err)
+			return rocket.NetworkFrame{}, false, fmt.Errorf("actor presence: %w", err)
 		}
 		if !present {
-			return frame, nil
+			return frame, false, nil
 		}
 		replication, err := decoder.readActor()
 		if err != nil {
-			return rocket.NetworkFrame{}, err
+			return rocket.NetworkFrame{}, false, err
 		}
 		frame.Actors = append(frame.Actors, replication)
 	}
+}
+
+func (decoder *networkDecoder) remainingIsTrailingPadding() bool {
+	if decoder.reader.remainingBitsAreZero(0, 0) {
+		return true
+	}
+	if !decoder.versionAtLeast(868, 24, 10) {
+		return false
+	}
+	if decoder.reader.remainingBits() <= 39 && decoder.reader.remainingBitsAreZero(32, 0) {
+		return true
+	}
+	return decoder.reader.remainingBitsAreZero(0, 32)
 }
 
 func (decoder *networkDecoder) readActor() (rocket.ActorReplication, error) {
@@ -210,9 +229,8 @@ func (decoder *networkDecoder) readSpawn() (*rocket.SpawnedActor, *classAttribut
 	if err != nil {
 		return nil, nil, err
 	}
-	class := decoder.replay.Objects[attributes.classObjectIndex]
-	spawn.Kind = trajectoryKind(class)
-	location, rotation, err := spawnTrajectory(class)
+	spawn.Kind = trajectoryKindForAttributes(attributes)
+	location, rotation, err := spawnTrajectoryForAttributes(attributes)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -233,24 +251,57 @@ func (decoder *networkDecoder) readSpawn() (*rocket.SpawnedActor, *classAttribut
 	return spawn, attributes, nil
 }
 
+func spawnTrajectoryForAttributes(attributes *classAttributes) (location, rotation bool, err error) {
+	if attributes == nil {
+		return false, false, fmt.Errorf("missing class attributes")
+	}
+	for current := attributes; current != nil; current = current.parent {
+		if loc, rot, ok := knownSpawnTrajectory(current.className); ok {
+			return loc, rot, nil
+		}
+	}
+	return false, false, fmt.Errorf("unknown spawn trajectory for class %q", attributes.className)
+}
+
 func spawnTrajectory(class string) (location, rotation bool, err error) {
+	if loc, rot, ok := knownSpawnTrajectory(class); ok {
+		return loc, rot, nil
+	}
+	return false, false, fmt.Errorf("unknown spawn trajectory for class %q", class)
+}
+
+func knownSpawnTrajectory(class string) (location, rotation, ok bool) {
 	for class != "" {
 		switch class {
-		case "TAGame.CrowdActor_TA", "TAGame.CrowdManager_TA",
-			"TAGame.HauntedBallTrapTrigger_TA", "TAGame.VehiclePickup_Boost_TA":
-			return false, false, nil
-		case "TAGame.RBActor_TA":
-			return true, true, nil
+		case "Engine.ZoneInfo", "TAGame.BreakOutActor_Platform_TA",
+			"TAGame.CrowdActor_TA", "TAGame.CrowdManager_TA",
+			"TAGame.HauntedBallTrapTrigger_TA", "TAGame.InMapScoreboard_TA",
+			"TAGame.PlayerStart_Platform_TA", "TAGame.VehiclePickup_Boost_TA",
+			"TAGame.VoteActor_TA":
+			return false, false, true
+		case "TAGame.RBActor_TA", "TAGame.KeepUpIndicator_TA":
+			return true, true, true
 		case "Engine.Actor":
-			return true, false, nil
+			return true, false, true
 		}
-		parent, ok := knownClassParents[class]
-		if !ok {
-			return false, false, fmt.Errorf("unknown spawn trajectory for class %q", class)
+		parent, known := knownClassParents[class]
+		if !known {
+			return false, false, false
 		}
 		class = parent
 	}
-	return false, false, nil
+	return false, false, false
+}
+
+// trajectoryKindForAttributes identifies cars and balls by class ancestry,
+// falling back to the replay's resolved NetCache parent chain.
+func trajectoryKindForAttributes(attributes *classAttributes) rocket.TrajectoryKind {
+	for current := attributes; current != nil; current = current.parent {
+		if kind := trajectoryKind(current.className); kind != "" {
+			return kind
+		}
+	}
+	return ""
 }
 
 // trajectoryKind identifies cars and balls by their class ancestry.

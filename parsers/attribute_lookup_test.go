@@ -275,6 +275,120 @@ func TestAttributeLookupRejectsAmbiguousInstanceClass(t *testing.T) {
 	}
 }
 
+func TestAttributeLookupHandlesSubclassAliasAndMissingIntermediate(t *testing.T) {
+	t.Run("subclass alias in ClassIndices", func(t *testing.T) {
+		replay := &rocket.Replay{
+			Objects: []string{
+				"Core.Object", "Engine.Actor", "Engine.Info", "Engine.ReplicationInfo",
+				"TAGame.GameEvent_TA", "TAGame.GameEvent_Team_TA",
+				"TAGame.GameEvent_Soccar_TA", "TAGame.GameEvent_Soccar_TA",
+				"TAGame.GameEvent_Soccar_TA:SecondsRemaining",
+				"TAGame.GameEvent_SoccarPrivate_TA:MatchSettings",
+			},
+			ClassIndices: []*rocket.ClassIndex{
+				{Class: "TAGame.GameEvent_Soccar_TA", Index: 6},
+				{Class: "TAGame.GameEvent_SoccarPrivate_TA", Index: 7},
+			},
+			NetCache: []*rocket.ClassNetCache{
+				{ObjectIndex: 0, CacheID: 0},
+				{ObjectIndex: 1, ParentID: 0, CacheID: 1},
+				{ObjectIndex: 2, ParentID: 1, CacheID: 2},
+				{ObjectIndex: 3, ParentID: 2, CacheID: 3},
+				{ObjectIndex: 4, ParentID: 3, CacheID: 4},
+				{ObjectIndex: 5, ParentID: 4, CacheID: 5},
+				{ObjectIndex: 6, ParentID: 5, CacheID: 6, Properties: []*rocket.NetCacheProperty{{ObjectIndex: 8, StreamID: 10}}},
+				{ObjectIndex: 7, ParentID: 6, CacheID: 7, Properties: []*rocket.NetCacheProperty{{ObjectIndex: 9, StreamID: 11}}},
+			},
+		}
+		lookup, err := newAttributeLookup(replay)
+		if err != nil {
+			t.Fatal(err)
+		}
+		privateAttrs, err := lookup.forClass("TAGame.GameEvent_SoccarPrivate_TA")
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertAttribute(t, replay, privateAttrs, 10, "TAGame.GameEvent_Soccar_TA:SecondsRemaining")
+		assertAttribute(t, replay, privateAttrs, 11, "TAGame.GameEvent_SoccarPrivate_TA:MatchSettings")
+	})
+
+	t.Run("skips absent intermediate parent and resolves empty subclass", func(t *testing.T) {
+		replay := &rocket.Replay{
+			Objects: []string{
+				"Core.Object", "Engine.Actor", "Engine.Pawn", "ProjectX.Pawn_X", "TAGame.RBActor_TA",
+				"TAGame.Ball_TA", "TAGame.Ball_Fire_TA", "TAGame.Vehicle_TA", "TAGame.Car_TA",
+				"Archetypes.Car.Car_PostGameLobby",
+				"TAGame.Ball_TA:HitTeamNum", "TAGame.Ball_Fire_TA:TeamNumChangeTimestamp",
+			},
+			NetCache: []*rocket.ClassNetCache{
+				{ObjectIndex: 0, CacheID: 0},
+				{ObjectIndex: 1, ParentID: 0, CacheID: 1},
+				{ObjectIndex: 2, ParentID: 1, CacheID: 2},
+				{ObjectIndex: 3, ParentID: 2, CacheID: 3},
+				{ObjectIndex: 4, ParentID: 3, CacheID: 4},
+				{ObjectIndex: 5, ParentID: 4, CacheID: 5, Properties: []*rocket.NetCacheProperty{{ObjectIndex: 10, StreamID: 1}}},
+				{ObjectIndex: 6, ParentID: 5, CacheID: 6, Properties: []*rocket.NetCacheProperty{{ObjectIndex: 11, StreamID: 2}}},
+				{ObjectIndex: 7, ParentID: 4, CacheID: 7},
+				{ObjectIndex: 8, ParentID: 7, CacheID: 8},
+			},
+		}
+		lookup, err := newAttributeLookup(replay)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fireBall, err := lookup.forClass("TAGame.Ball_Fire_TA")
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertAttribute(t, replay, fireBall, 1, "TAGame.Ball_TA:HitTeamNum")
+		assertAttribute(t, replay, fireBall, 2, "TAGame.Ball_Fire_TA:TeamNumChangeTimestamp")
+
+		freeplayCar, err := lookup.forObject(9)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if freeplayCar.className != "TAGame.Car_Freeplay_TA" || freeplayCar.parent == nil || freeplayCar.parent.className != "TAGame.Car_TA" {
+			t.Fatalf("got class %q parent %+v, want TAGame.Car_Freeplay_TA -> TAGame.Car_TA", freeplayCar.className, freeplayCar.parent)
+		}
+	})
+
+	t.Run("fallback preserves requested class spawn trajectory", func(t *testing.T) {
+		replay := &rocket.Replay{
+			Objects: []string{
+				"Core.Object", "Engine.Actor",
+				"TAGame.Default__VoteActor_TA",
+				"TAGame.Default__KeepUpIndicator_TA",
+				"Engine.Actor:bHidden",
+			},
+			NetCache: []*rocket.ClassNetCache{
+				{ObjectIndex: 0, CacheID: 0},
+				{ObjectIndex: 1, ParentID: 0, CacheID: 1, Properties: []*rocket.NetCacheProperty{{ObjectIndex: 4, StreamID: 0}}},
+			},
+		}
+		lookup, err := newAttributeLookup(replay)
+		if err != nil {
+			t.Fatal(err)
+		}
+		vote, err := lookup.forObject(2)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if loc, rot, err := spawnTrajectoryForAttributes(vote); err != nil || loc || rot {
+			t.Fatalf("VoteActor_TA fallback: got %v, %v, %v; want false, false", loc, rot, err)
+		}
+		assertAttribute(t, replay, vote, 0, "Engine.Actor:bHidden")
+
+		indicator, err := lookup.forObject(3)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if loc, rot, err := spawnTrajectoryForAttributes(indicator); err != nil || !loc || !rot {
+			t.Fatalf("KeepUpIndicator_TA fallback: got %v, %v, %v; want true, true", loc, rot, err)
+		}
+		assertAttribute(t, replay, indicator, 0, "Engine.Actor:bHidden")
+	})
+}
+
 func syntheticAttributeReplay() *rocket.Replay {
 	return &rocket.Replay{
 		Objects: []string{"Game.Root", "Game.Child", "Game.Root:Base", "Game.Child:Override", "Game.Child:Own", "Archetypes.Unknown.Thing"},

@@ -254,9 +254,16 @@ func TestSpawnTrajectoryClasses(t *testing.T) {
 		rotation bool
 	}{
 		{"TAGame.Car_TA", true, true},
+		{"TAGame.Car_KnockOut_TA", true, true},
+		{"TAGame.KeepUpIndicator_TA", true, true},
 		{"TAGame.GameEvent_Soccar_TA", true, false},
+		{"Engine.ZoneInfo", false, false},
+		{"TAGame.BreakOutActor_Platform_TA", false, false},
 		{"TAGame.CrowdActor_TA", false, false},
+		{"TAGame.InMapScoreboard_TA", false, false},
+		{"TAGame.PlayerStart_Platform_TA", false, false},
 		{"TAGame.VehiclePickup_Boost_TA", false, false},
+		{"TAGame.VoteActor_TA", false, false},
 	}
 	for _, tt := range tests {
 		location, rotation, err := spawnTrajectory(tt.class)
@@ -266,6 +273,21 @@ func TestSpawnTrajectoryClasses(t *testing.T) {
 	}
 	if _, _, err := spawnTrajectory("Unknown.Class"); err == nil {
 		t.Fatal("expected an error for an unknown class")
+	}
+
+	// Custom classes resolved via NetCache parent chain inherit their ancestor's spawn trajectory.
+	actorAttrs := &classAttributes{className: "Engine.Actor"}
+	customActor := &classAttributes{className: "Game.CustomActor", parent: actorAttrs}
+	if loc, rot, err := spawnTrajectoryForAttributes(customActor); err != nil || !loc || rot {
+		t.Fatalf("NetCache Engine.Actor fallback: got %v, %v, %v", loc, rot, err)
+	}
+	rbAttrs := &classAttributes{className: "TAGame.RBActor_TA", parent: actorAttrs}
+	customRB := &classAttributes{className: "Game.CustomRB", parent: rbAttrs}
+	if loc, rot, err := spawnTrajectoryForAttributes(customRB); err != nil || !loc || !rot {
+		t.Fatalf("NetCache RBActor fallback: got %v, %v, %v", loc, rot, err)
+	}
+	if _, _, err := spawnTrajectoryForAttributes(&classAttributes{className: "Game.Orphan"}); err == nil {
+		t.Fatal("expected an error for an unrooted custom class")
 	}
 }
 
@@ -397,6 +419,65 @@ func TestDecodeNetworkWithoutFrameCount(t *testing.T) {
 		replay.NetworkData = networkTestData()
 		if _, err := decodeNetwork(replay); err == nil || !strings.Contains(err.Error(), "missing or negative NumFrames") {
 			t.Fatalf("got %v, want missing frame count error", err)
+		}
+	})
+}
+
+func TestDecodeNetworkStopsAtTrailingZeroFrame(t *testing.T) {
+	t.Run("trailing zero padding", func(t *testing.T) {
+		writer := &networkTestWriter{}
+		writer.frame(1.0, 0.1)
+		writer.write(0, 1)
+		writer.frame(0, 0)
+		writer.write(0, 1)
+
+		replay := networkTestReplay()
+		replay.Properties["NumFrames"].Value = int32(2)
+		replay.NetworkData = writer.data
+
+		frames, err := decodeNetwork(replay)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(frames) != 1 || frames[0].Time != 1.0 {
+			t.Fatalf("got %+v, want 1 frame", frames)
+		}
+	})
+
+	t.Run("trailing zero padding with newer trailer", func(t *testing.T) {
+		writer := &networkTestWriter{}
+		writer.frame(1.0, 0.1)
+		writer.write(0, 1)
+		writer.frame(0, 0)
+		writer.write(0xdeadbeef, 32)
+
+		replay := networkTestReplay()
+		replay.Properties["NumFrames"].Value = int32(2)
+		replay.NetworkData = writer.data
+
+		frames, err := decodeNetwork(replay)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(frames) != 1 || frames[0].Time != 1.0 {
+			t.Fatalf("got %+v, want 1 frame", frames)
+		}
+	})
+
+	t.Run("non-zero data after zero frame returns error", func(t *testing.T) {
+		writer := &networkTestWriter{}
+		writer.frame(1.0, 0.1)
+		writer.write(0, 1)
+		writer.frame(0, 0)
+		writer.frame(2.0, 0.1)
+		writer.write(0, 1)
+
+		replay := networkTestReplay()
+		replay.Properties["NumFrames"].Value = int32(3)
+		replay.NetworkData = writer.data
+
+		if _, err := decodeNetwork(replay); err == nil || !strings.Contains(err.Error(), "end of network data before expected frame count") {
+			t.Fatalf("got %v, want early end-of-stream error", err)
 		}
 	})
 }

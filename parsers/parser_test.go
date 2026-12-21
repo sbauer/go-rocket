@@ -526,6 +526,30 @@ func TestBytePropertyWithoutEnum(t *testing.T) {
 	}
 }
 
+func TestBytePropertySingleStringPlatform(t *testing.T) {
+	for _, platform := range []string{"OnlinePlatform_Steam", "OnlinePlatform_PS4"} {
+		t.Run(platform, func(t *testing.T) {
+			var data bytes.Buffer
+			writePropertyHeader(t, &data, "Platform", "ByteProperty")
+			writeString(t, &data, platform)
+			writePropertyHeader(t, &data, "Score", "IntProperty")
+			writeValue(t, &data, int32(42))
+			writeString(t, &data, "None")
+
+			properties, _, err := (&Parser{}).parseProperties(&data, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if properties["Platform"] == nil || properties["Platform"].Value != platform {
+				t.Fatalf("unexpected Platform: %+v", properties["Platform"])
+			}
+			if properties["Score"] == nil || properties["Score"].Value != int32(42) {
+				t.Fatalf("unexpected Score after Platform: %+v", properties["Score"])
+			}
+		})
+	}
+}
+
 func TestParseVersionedHeaderProperties(t *testing.T) {
 	tests := []struct {
 		name         string
