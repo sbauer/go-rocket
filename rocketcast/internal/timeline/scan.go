@@ -27,6 +27,7 @@ type actor struct {
 
 	pickup       pickupState // Boost pads: the last known one.
 	amount       *float64    // Boost components.
+	amountSent   bool        // The amount is not in scan.boost yet.
 	boosting     bool
 	unlimited    bool
 	boostChanged bool   // The change is not in scan.boost yet.
@@ -52,10 +53,12 @@ type (
 		player, car *actor
 		amount      float64
 		active      bool
+		sent        bool // The game sent the amount, not only another state.
+		drained     bool // The amount is from before the car last boosted.
 		unlimited   bool // The amount does not decrease while active.
 		refill      bool // The amount jumps because of a pickup.
 		inferred    bool // The game sent the pickup without an amount.
-		lost        bool // The car is gone, and the amount is from before it last boosted.
+		lost        bool // The car is gone.
 	}
 	pickup struct {
 		frame int
@@ -132,6 +135,7 @@ func scanFrames(replay *rocket.Replay) *scan {
 		s.reportBoost(frame)
 	}
 	s.markRefills()
+	s.endBoost(last)
 	return s
 }
 
@@ -216,7 +220,7 @@ func (s *scan) reportBoost(frame int) {
 			if s.latestBoost[component.driver] == component {
 				s.boost = append(s.boost, boostChange{
 					frame: frame, player: component.driver, car: component.car, amount: *component.amount,
-					unlimited: component.unlimited, lost: component.boosting,
+					unlimited: component.unlimited, drained: component.boosting, lost: true,
 				})
 			}
 			continue
@@ -248,8 +252,9 @@ func (s *scan) reportBoost(frame int) {
 		s.latestBoost[player] = component
 		s.boost = append(s.boost, boostChange{
 			frame: frame, player: player, car: car, amount: *component.amount,
-			active: component.boosting, unlimited: component.unlimited,
+			active: component.boosting, sent: component.amountSent, unlimited: component.unlimited,
 		})
+		component.amountSent = false
 	}
 	s.changedBoost = waiting
 }
@@ -279,22 +284,30 @@ const maxRefillDelay = 2
 func (s *scan) markRefills() {
 	var unsent []boostChange
 	for _, pickup := range s.pickups {
-		var before *boostChange
+		var before, release *boostChange
 		sent := false
 		for i := range s.boost {
 			change := &s.boost[i]
 			if change.car != pickup.car {
 				continue
 			}
-			if change.frame >= pickup.frame {
-				if change.frame <= pickup.frame+maxRefillDelay {
-					change.refill, sent = !change.lost, true
-				}
+			if change.frame > pickup.frame+maxRefillDelay {
 				break
 			}
-			before = change
+			if change.frame >= pickup.frame && (change.sent || change.lost) {
+				change.refill, sent = !change.lost, true
+				break
+			}
+			if change.frame <= pickup.frame {
+				if change.frame == pickup.frame && before != nil && before.active && !change.active {
+					release = change
+				}
+				before = change
+			}
 		}
-		if !sent && before != nil && before.active {
+		if !sent && release != nil {
+			release.refill = true
+		} else if !sent && before != nil && before.active {
 			refill := *before
 			refill.frame, refill.refill, refill.inferred = pickup.frame, true, true
 			unsent = append(unsent, refill)
@@ -302,6 +315,19 @@ func (s *scan) markRefills() {
 	}
 	s.boost = append(s.boost, unsent...)
 	sort.SliceStable(s.boost, func(i, j int) bool { return s.boost[i].frame < s.boost[j].frame })
+}
+
+// endBoost records the last amount of the cars that are still boosting when the
+// recording ends.
+func (s *scan) endBoost(last int) {
+	for _, component := range s.activeBoost {
+		if component.boosting && s.latestBoost[component.driver] == component {
+			s.boost = append(s.boost, boostChange{
+				frame: last, player: component.driver, car: component.car, amount: *component.amount,
+				active: true, unlimited: component.unlimited, drained: true,
+			})
+		}
+	}
 }
 
 func (s *scan) changeBoost(component *actor) {
@@ -430,7 +456,7 @@ func (s *scan) update(frame int, id int32, current *actor, attribute string, val
 
 func (s *scan) setBoost(component *actor, amount byte) {
 	percent := float64(amount) * 100 / 255
-	component.amount = &percent
+	component.amount, component.amountSent = &percent, true
 	s.changeBoost(component)
 }
 

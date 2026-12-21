@@ -436,6 +436,7 @@ func TestBuildEvents(t *testing.T) {
 	}
 	if want := []Boost{
 		{Time: 150, Player: 0, Amount: 100}, {Time: 200, Player: 0, Amount: 100, Active: true},
+		{Time: 600, Player: 0, Amount: 86.7, Active: true},
 	}; !reflect.DeepEqual(timeline.Boost, want) {
 		t.Errorf("got boost %+v, want %+v", timeline.Boost, want)
 	}
@@ -577,6 +578,7 @@ func TestScanBoostEndsWithCar(t *testing.T) {
 	finish(5)
 	s.remove(6, 3)
 	finish(6)
+	s.endBoost(6) // The remaining car is not boosting.
 
 	players := newRoster(&Timeline{})
 	players.add(player, nil)
@@ -623,6 +625,12 @@ func TestScanBoostPickups(t *testing.T) {
 		{"refilled to the last amount", []update{
 			{3, pad, older, taken}, {9, component, amount, byte(102)}, {9, component, boosting, byte(2)},
 		}, []Boost{{300, 0, 50, true}, {300, 0, 60, true}, {900, 0, 40, false}}},
+		{"boost starts before the amount arrives", []update{
+			{2, component, boosting, byte(2)}, {2, component, amount, byte(102)},
+			{3, pad, older, taken}, {3, component, boosting, byte(3)}, {4, component, amount, byte(255)},
+		}, []Boost{{200, 0, 40, false}, {300, 0, 40, true}, {400, 0, 36.7, true}, {400, 0, 100, true}}},
+		{"boost ends with the pickup", []update{{3, pad, older, taken}, {3, component, boosting, byte(2)}},
+			[]Boost{{300, 0, 50, true}, {300, 0, 60, false}}},
 		{"pickup without a refill", []update{
 			{3, pad, older, taken}, {6, component, boosting, byte(1)}, // The second one is repeated at a keyframe.
 			{9, component, amount, byte(76)}, {9, component, boosting, byte(2)},
@@ -631,6 +639,10 @@ func TestScanBoostPickups(t *testing.T) {
 			{3, pad, older, taken},
 			{3, car, "TAGame.Car_TA:ReplicatedDemolishExtended", rocket.DemolitionExtended{SelfDemolish: true}},
 		}, []Boost{{300, 0, 50, false}}},
+		{"car is lost a frame later", []update{
+			{3, pad, older, taken},
+			{4, car, "TAGame.Car_TA:ReplicatedDemolishExtended", rocket.DemolitionExtended{SelfDemolish: true}},
+		}, []Boost{{400, 0, 46.7, false}}},
 		{"repeated at a keyframe", []update{
 			{3, pad, older, taken}, {3, component, amount, byte(255)}, {6, pad, older, taken}, {6, component, amount, byte(255)},
 		}, []Boost{{300, 0, 50, true}, {300, 0, 100, true}}},
@@ -687,28 +699,36 @@ func TestBuildBoostRounding(t *testing.T) {
 	}
 }
 
-func TestBuildBoostPickups(t *testing.T) {
-	replay, err := parsers.ParseFile(
-		"../../../samples/boxcars/ClearedHonorDuel.replay", parsers.ParseOptions{DecodeNetwork: true})
-	if err != nil {
-		t.Fatal(err)
+func TestBuildBoostReplays(t *testing.T) {
+	timelines := make(map[string]*Timeline)
+	for _, name := range []string{"boxcars/ClearedHonorDuel", "second", "third"} {
+		replay, err := parsers.ParseFile("../../../samples/"+name+".replay", parsers.ParseOptions{DecodeNetwork: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if timelines[name], err = Build(replay); err != nil {
+			t.Fatal(err)
+		}
+		checkTimeline(t, replay, timelines[name])
 	}
-	timeline, err := Build(replay)
-	if err != nil {
-		t.Fatal(err)
-	}
-	checkTimeline(t, replay, timeline)
 	for _, tt := range []struct {
+		replay           string
 		player, from, to int
 		want             []Boost
 	}{
-		{0, 236922, 238603, []Boost{{236922, 0, 58.8, true}, {238603, 0, 2.8, true}, {238603, 0, 100, true}}},
-		{2, 93266, 93720, []Boost{ // Refilled to the last sent amount.
+		{"second", 3, 209582, 212049, []Boost{ // The recording ends during the boost.
+			{209582, 3, 96.9, true}, {212049, 3, 14.7, true},
+		}},
+		{"third", 7, 135309, 135344, []Boost{ // The boost starts a frame before the new amount arrives.
+			{135309, 7, 15.3, true}, {135344, 7, 14.1, true}, {135344, 7, 26.3, true},
+		}},
+		{"boxcars/ClearedHonorDuel", 0, 236922, 238603, []Boost{{236922, 0, 58.8, true}, {238603, 0, 2.8, true}, {238603, 0, 100, true}}},
+		{"boxcars/ClearedHonorDuel", 2, 93266, 93720, []Boost{ // Refilled to the last sent amount.
 			{93266, 2, 100, true}, {93583, 2, 89.4, true}, {93583, 2, 100, true}, {93720, 2, 96.5, false},
 		}},
 	} {
 		var got []Boost
-		for _, boost := range timeline.Boost {
+		for _, boost := range timelines[tt.replay].Boost {
 			if boost.Player == tt.player && boost.Time >= tt.from && boost.Time <= tt.to {
 				got = append(got, boost)
 			}

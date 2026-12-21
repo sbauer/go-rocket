@@ -88,8 +88,8 @@ type Phase struct {
 // Boost is a player's boost, from 0 to 100. The game reports it when boosting
 // ends, so while Active it changes gradually to the player's next amount. A
 // pickup while Active has two entries with the same time, and the amount jumps
-// from the first to the second. The amount just before a pickup, or when a car
-// is lost while Active, is an estimate.
+// from the first to the second. The amount is an estimate just before a
+// pickup, and when the car is lost or the recording ends while Active.
 type Boost struct {
 	Time   int     `json:"t"`
 	Player int     `json:"player"`

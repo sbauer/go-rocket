@@ -250,7 +250,7 @@ func buildBoost(changes []boostChange, players *roster, clock *frameClock) []Boo
 		if change.inferred && !refilled(previous, next, change.car, changes[i+1:], clock) {
 			continue
 		}
-		if ok && change.lost {
+		if ok && change.drained {
 			next.Amount = left
 		}
 		next.Amount = math.Round(next.Amount*10) / 10
