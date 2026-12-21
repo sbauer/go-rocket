@@ -182,6 +182,64 @@ func TestReplayTrajectoriesLinkPlayers(t *testing.T) {
 	}
 }
 
+func TestReplayTrajectoriesLinkLifetimes(t *testing.T) {
+	const car, player, team = 1, 2, 3
+	var (
+		name    = func(name string) rocket.AttributeUpdate { return rocket.AttributeUpdate{ObjectIndex: 4, Value: name} }
+		linkCar = rocket.ActorReplication{ActorID: car, Attributes: []rocket.AttributeUpdate{
+			{ObjectIndex: 3, Value: rocket.ActiveActor{Active: true, ActorID: player}},
+		}}
+		unlinkCar = rocket.ActorReplication{ActorID: car, Attributes: []rocket.AttributeUpdate{
+			{ObjectIndex: 3, Value: rocket.ActiveActor{ActorID: -1}},
+		}}
+		joinTeam    = rocket.AttributeUpdate{ObjectIndex: 5, Value: rocket.ActiveActor{Active: true, ActorID: team}}
+		spawnCar    = rocket.ActorReplication{ActorID: car, Spawn: &rocket.SpawnedActor{Kind: rocket.TrajectoryKindCar}}
+		spawnPlayer = rocket.ActorReplication{ActorID: player, Spawn: &rocket.SpawnedActor{ObjectIndex: 1}}
+		spawnTeam   = rocket.ActorReplication{ActorID: team, Spawn: &rocket.SpawnedActor{ObjectIndex: 2}}
+		first       = rocket.ActorReplication{ActorID: player, Attributes: []rocket.AttributeUpdate{name("first"), joinTeam}}
+		second      = rocket.ActorReplication{ActorID: player, Attributes: []rocket.AttributeUpdate{name("second"), joinTeam}}
+	)
+	remove := func(id int32) rocket.ActorReplication { return rocket.ActorReplication{ActorID: id, Deleted: true} }
+	type frame = []rocket.ActorReplication
+
+	for _, tt := range []struct {
+		name   string
+		frames []frame
+	}{
+		{"player ID reused after unlink", []frame{
+			{spawnTeam, spawnCar, spawnPlayer, linkCar, first}, {unlinkCar}, {remove(player)}, {spawnPlayer, second},
+		}},
+		{"player ID reused without unlink", []frame{
+			{spawnTeam, spawnCar, spawnPlayer, linkCar, first}, {remove(player)}, {spawnPlayer, second},
+		}},
+		{"player ID reused in one frame", []frame{
+			{spawnTeam, spawnCar, spawnPlayer, linkCar, first, remove(player), spawnPlayer, second},
+		}},
+		{"car deleted in its link frame", []frame{{spawnTeam, spawnCar, spawnPlayer, first, linkCar, remove(car)}}},
+		{"player deleted in its link frame", []frame{{spawnTeam, spawnCar, spawnPlayer, first, linkCar, remove(player)}}},
+		{"team deleted in its link frame", []frame{{spawnTeam, spawnCar, spawnPlayer, first, linkCar, remove(team)}}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			replay := &rocket.Replay{Objects: []string{
+				"Archetypes.Car.Car_Default", "TAGame.Default__PRI_TA", "Archetypes.Teams.Team1",
+				"Engine.Pawn:PlayerReplicationInfo", "Engine.PlayerReplicationInfo:PlayerName",
+				"Engine.PlayerReplicationInfo:Team",
+			}}
+			for _, actors := range tt.frames {
+				replay.Frames = append(replay.Frames, rocket.NetworkFrame{Actors: actors})
+			}
+			trajectories, err := replay.Trajectories()
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := trajectories[0]
+			if got.Player == nil || got.Player.Name != "first" || got.Team == nil || *got.Team != 1 {
+				t.Fatalf("got player %+v team %v, want first on team 1", got.Player, got.Team)
+			}
+		})
+	}
+}
+
 func TestReplayTrajectoriesRequireDecodedNetwork(t *testing.T) {
 	replay, err := parsers.ParseFile("samples/first.replay", parsers.ParseOptions{})
 	if err != nil {

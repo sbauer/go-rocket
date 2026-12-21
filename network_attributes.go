@@ -10,7 +10,7 @@ type Vector3f struct {
 }
 
 // Quaternion represents a replicated orientation. Before network version 7 it
-// is not a quaternion: X, Y, and Z hold negated pitch, yaw, and roll in
+// is not a quaternion: X holds negated pitch, Y holds yaw, and Z holds roll, in
 // half-turns, and W is zero. Replay.Trajectories converts both forms.
 type Quaternion struct {
 	X, Y, Z, W float32

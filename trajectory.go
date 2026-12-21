@@ -82,6 +82,47 @@ func (replay *Replay) Trajectories() ([]ActorTrajectory, error) {
 	trajectories := make([]ActorTrajectory, 0)
 	live := make(map[int32]*liveActor)
 	instances := make(map[int32]int)
+
+	// Links can arrive in any order, so resolve them once a frame is complete.
+	resolveLinks := func() {
+		for _, actor := range live {
+			if actor.trajectory < 0 || actor.playerActor == nil {
+				continue
+			}
+			player := live[*actor.playerActor]
+			if player == nil || player.player == nil {
+				continue
+			}
+			trajectories[actor.trajectory].Player = player.player
+			if player.teamActor == nil {
+				continue
+			}
+			if team := live[*player.teamActor]; team != nil {
+				number, ok := teamNumber(replay.objectName(team.spawn.ObjectIndex))
+				if known := trajectories[actor.trajectory].Team; ok && (known == nil || *known != number) {
+					trajectories[actor.trajectory].Team = &number
+				}
+			}
+		}
+	}
+	// Removing an actor settles its links first, then drops links to its ID so
+	// that they cannot refer to another actor that reuses it.
+	remove := func(id int32) {
+		if live[id] == nil {
+			return
+		}
+		resolveLinks()
+		delete(live, id)
+		for _, actor := range live {
+			if actor.playerActor != nil && *actor.playerActor == id {
+				actor.playerActor = nil
+			}
+			if actor.teamActor != nil && *actor.teamActor == id {
+				actor.teamActor = nil
+			}
+		}
+	}
+
 	for frameIndex, frame := range replay.Frames {
 		for _, replication := range frame.Actors {
 			id := replication.ActorID
@@ -91,6 +132,7 @@ func (replay *Replay) Trajectories() ([]ActorTrajectory, error) {
 						frameIndex, id, spawn.ObjectIndex)
 				}
 				if actor := live[id]; actor == nil || !sameActor(actor.spawn, spawn) {
+					remove(id)
 					actor = &liveActor{spawn: spawn, trajectory: -1}
 					live[id] = actor
 					if spawn.Kind != "" {
@@ -127,30 +169,11 @@ func (replay *Replay) Trajectories() ([]ActorTrajectory, error) {
 				}
 			}
 			if replication.Deleted {
-				delete(live, id)
+				remove(id)
 			}
 		}
 
-		// Links can arrive in any order, so resolve them once the frame is complete.
-		for _, actor := range live {
-			if actor.trajectory < 0 || actor.playerActor == nil {
-				continue
-			}
-			player := live[*actor.playerActor]
-			if player == nil || player.player == nil {
-				continue
-			}
-			trajectories[actor.trajectory].Player = player.player
-			if player.teamActor == nil {
-				continue
-			}
-			if team := live[*player.teamActor]; team != nil {
-				number, ok := teamNumber(replay.objectName(team.spawn.ObjectIndex))
-				if known := trajectories[actor.trajectory].Team; ok && (known == nil || *known != number) {
-					trajectories[actor.trajectory].Team = &number
-				}
-			}
-		}
+		resolveLinks()
 	}
 	return trajectories, nil
 }
@@ -168,8 +191,11 @@ func (trajectory *ActorTrajectory) addSample(sample PositionSample) {
 func (actor *liveActor) link(id int32, attribute string, value interface{}) {
 	switch attribute {
 	case "Engine.Pawn:PlayerReplicationInfo":
-		if target, ok := value.(ActiveActor); ok && target.Active {
-			actor.playerActor = &target.ActorID
+		if target, ok := value.(ActiveActor); ok {
+			actor.playerActor = nil
+			if target.Active {
+				actor.playerActor = &target.ActorID
+			}
 		}
 		return
 	case "Engine.PlayerReplicationInfo:PlayerName", "Engine.PlayerReplicationInfo:UniqueId",
@@ -220,7 +246,7 @@ func teamNumber(objectName string) (int32, bool) {
 }
 
 // orientation converts a replicated rotation to a unit quaternion. Before
-// network version 7, X, Y, and Z are negated pitch, yaw, and roll in half-turns.
+// network version 7, X is negated pitch, Y is yaw, and Z is roll, in half-turns.
 func (replay *Replay) orientation(rotation Quaternion) Quaternion {
 	if replay.HeaderInfo == nil || replay.HeaderInfo.NetVersion >= 7 {
 		return rotation
