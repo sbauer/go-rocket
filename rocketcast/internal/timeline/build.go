@@ -41,6 +41,9 @@ func Build(replay *rocket.Replay) (*Timeline, error) {
 	for i := range timeline.Countdown {
 		timeline.Countdown[i].Time = clock.ms(timeline.Countdown[i].Time)
 	}
+	if len(timeline.Countdown) == 0 {
+		timeline.Countdown = countDown(s.timer, clock)
+	}
 	for i := range timeline.Phases {
 		timeline.Phases[i].Time = clock.ms(timeline.Phases[i].Time)
 	}
@@ -73,15 +76,7 @@ func Build(replay *rocket.Replay) (*Timeline, error) {
 		return nil, ErrNoMovement
 	}
 
-	for _, change := range s.boost {
-		if player, ok := players.find(change.player); ok {
-			timeline.Boost = append(timeline.Boost, Boost{
-				Time: clock.ms(change.frame), Player: player,
-				Amount: math.Round(change.amount*10) / 10, Active: change.active,
-			})
-		}
-	}
-	timeline.Boost = dropRepeatedBoost(timeline.Boost)
+	timeline.Boost = buildBoost(s.boost, players, clock)
 	for _, demo := range s.demos {
 		attacker, ok1 := players.find(demo.attacker)
 		victim, ok2 := players.find(demo.victim)
@@ -193,18 +188,57 @@ func round(value float32) int {
 	return int(math.Round(float64(value)))
 }
 
-func dropRepeatedBoost(changes []Boost) []Boost {
+// countDown fills in the numbers of older recordings, which have only the first
+// and last of each countdown.
+func countDown(timer []Countdown, clock *frameClock) []Countdown {
+	numbers := []Countdown{}
+	for i, start := range timer {
+		from, until := clock.ms(start.Time), clock.ms(len(clock.times)-1)
+		if i+1 < len(timer) {
+			until = clock.ms(timer[i+1].Time)
+		}
+		numbers = append(numbers, Countdown{from, start.Number})
+		for number := start.Number - 1; number > 0; number-- {
+			at := from + (start.Number-number)*1000
+			if at >= until {
+				break
+			}
+			numbers = append(numbers, Countdown{at, number})
+		}
+	}
+	return numbers
+}
+
+// boostPerSecond is how much boost a car uses. Recordings agree on it closely.
+const boostPerSecond = 100.0 / 3
+
+func buildBoost(changes []boostChange, players *roster, clock *frameClock) []Boost {
+	boosts := []Boost{}
 	last := make(map[int]Boost)
-	kept := []Boost{}
 	for _, change := range changes {
-		previous, ok := last[change.Player]
-		if ok && previous.Amount == change.Amount && previous.Active == change.Active {
+		player, ok := players.find(change.player)
+		if !ok {
 			continue
 		}
-		last[change.Player] = change
-		kept = append(kept, change)
+		next := Boost{clock.ms(change.frame), player, change.amount, change.active}
+		previous, ok := last[player]
+		left := previous.Amount
+		if previous.Active && !change.unlimited {
+			left = math.Max(0, left-float64(next.Time-previous.Time)/1000*boostPerSecond)
+		}
+		if ok && change.lost {
+			next.Amount = left
+		}
+		next.Amount = math.Round(next.Amount*10) / 10
+		if ok && previous.Active && change.refill && left < next.Amount {
+			boosts = append(boosts, Boost{next.Time, player, math.Round(left*10) / 10, true})
+		} else if ok && previous.Amount == next.Amount && previous.Active == next.Active {
+			continue
+		}
+		last[player] = next
+		boosts = append(boosts, next)
 	}
-	return kept
+	return boosts
 }
 
 // buildStats returns each player's scoreboard lines. When someone rejoins, the

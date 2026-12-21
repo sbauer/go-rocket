@@ -1,6 +1,7 @@
 package timeline
 
 import (
+	"sort"
 	"strings"
 
 	rocket "github.com/sbauer/go-rocket"
@@ -24,8 +25,10 @@ type actor struct {
 	name     string
 	uniqueID *rocket.UniqueID
 
-	amount       *float64 // Boost components.
+	pickup       pickupState // Boost pads: the last known one.
+	amount       *float64    // Boost components.
 	boosting     bool
+	unlimited    bool
 	boostChanged bool   // The change is not in scan.boost yet.
 	car, driver  *actor // Whom scan.boost last reported the component for.
 }
@@ -45,10 +48,21 @@ type (
 		attacker, victim *actor
 	}
 	boostChange struct {
-		frame  int
-		player *actor
-		amount float64
-		active bool
+		frame       int
+		player, car *actor
+		amount      float64
+		active      bool
+		unlimited   bool // The amount does not decrease while active.
+		refill      bool // The amount jumps because of a pickup.
+		lost        bool // The car is gone, and the amount is from before it last boosted.
+	}
+	pickup struct {
+		frame int
+		car   *actor
+	}
+	pickupState struct {
+		car   int32
+		state int
 	}
 )
 
@@ -67,7 +81,9 @@ type scan struct {
 	clock     []Clock // Time holds the frame.
 	countdown []Countdown
 	phases    []Phase
+	timer     []Countdown // Only the start and end of each countdown.
 	boost     []boostChange
+	pickups   []pickup
 	demos     []demolition
 
 	changedBoost []*actor
@@ -114,6 +130,7 @@ func scanFrames(replay *rocket.Replay) *scan {
 		s.link()
 		s.reportBoost(frame)
 	}
+	s.markRefills()
 	return s
 }
 
@@ -195,7 +212,10 @@ func (s *scan) reportBoost(frame int) {
 		if component.removed || component.car.hidden {
 			// The player can already have another car.
 			if s.latestBoost[component.driver] == component {
-				s.boost = append(s.boost, boostChange{frame, component.driver, *component.amount, false})
+				s.boost = append(s.boost, boostChange{
+					frame: frame, player: component.driver, car: component.car, amount: *component.amount,
+					unlimited: component.unlimited, lost: component.boosting,
+				})
 			}
 			continue
 		}
@@ -224,9 +244,62 @@ func (s *scan) reportBoost(frame int) {
 		}
 		component.car, component.driver = car, player
 		s.latestBoost[player] = component
-		s.boost = append(s.boost, boostChange{frame, player, *component.amount, component.boosting})
+		s.boost = append(s.boost, boostChange{
+			frame: frame, player: player, car: car, amount: *component.amount,
+			active: component.boosting, unlimited: component.unlimited,
+		})
 	}
 	s.changedBoost = waiting
+}
+
+// pickUp records that a car took a boost pad. Keyframes repeat the state of
+// every pad, which is not another pickup.
+func (s *scan) pickUp(frame int, pad *actor, instigator *int32, state int) {
+	next := pickupState{noActor, state}
+	if instigator != nil {
+		next.car = *instigator
+	}
+	if next == pad.pickup || !strings.Contains(pad.object, "VehiclePickup_Boost") {
+		return
+	}
+	pad.pickup = next
+	if car := s.live[next.car]; car != nil {
+		s.pickups = append(s.pickups, pickup{frame, car})
+	}
+}
+
+// maxRefillDelay is how many frames after a pickup the new amount can arrive.
+const maxRefillDelay = 2
+
+// markRefills finds the boost changes that come from pickups. The game does not
+// send an amount that equals the last one it sent, so a pickup without a change
+// during a boost restores that amount.
+func (s *scan) markRefills() {
+	var unsent []boostChange
+	for _, pickup := range s.pickups {
+		var before *boostChange
+		sent := false
+		for i := range s.boost {
+			change := &s.boost[i]
+			if change.car != pickup.car {
+				continue
+			}
+			if change.frame >= pickup.frame {
+				if change.frame <= pickup.frame+maxRefillDelay && !change.lost {
+					change.refill, sent = true, true
+				}
+				break
+			}
+			before = change
+		}
+		if !sent && before != nil && before.active {
+			refill := *before
+			refill.frame, refill.refill = pickup.frame, true
+			unsent = append(unsent, refill)
+		}
+	}
+	s.boost = append(s.boost, unsent...)
+	sort.SliceStable(s.boost, func(i, j int) bool { return s.boost[i].frame < s.boost[j].frame })
 }
 
 func (s *scan) changeBoost(component *actor) {
@@ -291,6 +364,23 @@ func (s *scan) update(frame int, id int32, current *actor, attribute string, val
 			s.changeBoost(current)
 		}
 
+	case "TAGame.CarComponent_Boost_TA:UnlimitedBoostRefCount":
+		if count, ok := value.(int32); ok {
+			current.unlimited = count > 0
+		}
+	case "TAGame.CarComponent_Boost_TA:bUnlimitedBoost":
+		if unlimited, ok := value.(bool); ok {
+			current.unlimited = unlimited
+		}
+	case "TAGame.VehiclePickup_TA:ReplicatedPickupData":
+		if data, ok := value.(rocket.Pickup); ok {
+			s.pickUp(frame, current, data.Instigator, 0)
+		}
+	case "TAGame.VehiclePickup_TA:NewReplicatedPickupData":
+		if data, ok := value.(rocket.PickupNew); ok {
+			s.pickUp(frame, current, data.Instigator, int(data.PickedUp))
+		}
+
 	case "TAGame.Ball_TA:ReplicatedExplosionData", "TAGame.Ball_TA:ReplicatedExplosionDataExtended":
 		current.hide(frame)
 
@@ -318,6 +408,12 @@ func (s *scan) update(frame int, id int32, current *actor, attribute string, val
 		if number, ok := value.(int32); ok {
 			if n := len(s.countdown); n == 0 || s.countdown[n-1].Number != int(number) {
 				s.countdown = append(s.countdown, Countdown{frame, int(number)})
+			}
+		}
+	case "TAGame.GameEvent_TA:ReplicatedGameStateTimeRemaining":
+		if number, ok := value.(int32); ok {
+			if n := len(s.timer); n == 0 || s.timer[n-1].Number != int(number) {
+				s.timer = append(s.timer, Countdown{frame, int(number)})
 			}
 		}
 	case "TAGame.GameEvent_TA:ReplicatedStateName":

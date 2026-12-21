@@ -116,6 +116,18 @@ func TestBuildFixtures(t *testing.T) {
 				t.Errorf("got final clock %+v, want overtime %v", last, tt.overtime)
 			}
 
+			for i, phase := range timeline.Phases {
+				var numbers []int
+				for _, countdown := range timeline.Countdown {
+					if countdown.Time >= phase.Time && (i+1 == len(timeline.Phases) || countdown.Time <= timeline.Phases[i+1].Time) {
+						numbers = append(numbers, countdown.Number)
+					}
+				}
+				if phase.Name == "Countdown" && !reflect.DeepEqual(numbers, []int{3, 2, 1, 0}) {
+					t.Errorf("the countdown at %d shows %v", phase.Time, numbers)
+				}
+			}
+
 			recorded, corrected := interpolationErrors(replay, timeline)
 			if corrected > 1.5 || !tt.sentPerfect && corrected > recorded/5 {
 				t.Errorf("median interpolation error is %.2f uu, from %.2f uu at the recorded times", corrected, recorded)
@@ -566,11 +578,136 @@ func TestScanBoostEndsWithCar(t *testing.T) {
 	s.remove(6, 3)
 	finish(6)
 
-	want := []boostChange{
-		{0, player, 100, true}, {1, player, 100, false}, {2, player, 20, false}, {5, player, 40, false},
+	players := newRoster(&Timeline{})
+	players.add(player, nil)
+	got := buildBoost(s.boost, players, &frameClock{times: []float64{0, 0.3, 2, 3, 4, 5, 6}})
+	want := []Boost{
+		{Amount: 100, Active: true}, {Time: 300, Amount: 90}, {Time: 2000, Amount: 20}, {Time: 5000, Amount: 40},
 	}
-	if !reflect.DeepEqual(s.boost, want) {
-		t.Fatalf("got %+v, want %+v", s.boost, want)
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %+v, want %+v", got, want)
+	}
+}
+
+func TestScanBoostPickups(t *testing.T) {
+	const (
+		amount, boosting = "TAGame.CarComponent_Boost_TA:ReplicatedBoostAmount", "TAGame.CarComponent_TA:ReplicatedActive"
+		unlimited        = "TAGame.CarComponent_Boost_TA:UnlimitedBoostRefCount"
+		older, newer     = "TAGame.VehiclePickup_TA:ReplicatedPickupData", "TAGame.VehiclePickup_TA:NewReplicatedPickupData"
+	)
+	const car, component, driver, pad, item = 1, 2, 3, 4, 5
+	type update struct {
+		frame     int
+		id        int32
+		attribute string
+		value     interface{}
+	}
+	id := int32(car)
+	taken := rocket.Pickup{Instigator: &id, PickedUp: true}
+	for _, tt := range []struct {
+		name    string
+		updates []update // After the car starts boosting with 60 at frame 0.
+		want    []Boost  // After that first change.
+	}{
+		{"released", []update{{9, component, amount, byte(76)}, {9, component, boosting, byte(2)}},
+			[]Boost{{900, 0, 29.8, false}}},
+		{"refilled", []update{{3, pad, older, taken}, {3, component, amount, byte(255)}},
+			[]Boost{{300, 0, 50, true}, {300, 0, 100, true}}},
+		{"refilled in a newer replay", []update{
+			{3, pad, newer, rocket.PickupNew{Instigator: &id, PickedUp: 7}}, {3, component, amount, byte(255)},
+		}, []Boost{{300, 0, 50, true}, {300, 0, 100, true}}},
+		{"amount arrives later", []update{{3, pad, older, taken}, {4, component, amount, byte(255)}},
+			[]Boost{{400, 0, 46.7, true}, {400, 0, 100, true}}},
+		{"small refill below the last amount", []update{{9, pad, older, taken}, {9, component, amount, byte(102)}},
+			[]Boost{{900, 0, 30, true}, {900, 0, 40, true}}},
+		{"refilled to the last amount", []update{
+			{3, pad, older, taken}, {9, component, amount, byte(102)}, {9, component, boosting, byte(2)},
+		}, []Boost{{300, 0, 50, true}, {300, 0, 60, true}, {900, 0, 40, false}}},
+		{"repeated at a keyframe", []update{
+			{3, pad, older, taken}, {3, component, amount, byte(255)}, {6, pad, older, taken}, {6, component, amount, byte(255)},
+		}, []Boost{{300, 0, 50, true}, {300, 0, 100, true}}},
+		{"unlimited", []update{
+			{0, component, unlimited, int32(1)}, {3, pad, older, taken}, {3, component, amount, byte(255)},
+		}, []Boost{{300, 0, 60, true}, {300, 0, 100, true}}},
+		{"another item", []update{{3, item, older, taken}}, nil},
+		{"without a pickup", []update{{9, component, amount, byte(255)}}, []Boost{{900, 0, 100, true}}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			s := newScan(&rocket.Replay{})
+			for id, object := range map[int32]string{
+				component: "CarComponent_Boost", driver: "PRI", pad: "VehiclePickup_Boost_TA_1", item: "VehiclePickup_Item_TA_1",
+			} {
+				s.live[id] = &actor{spawn: &rocket.SpawnedActor{}, object: object, player: noActor, vehicle: car}
+			}
+			s.live[driver].isPlayer = true
+			s.live[car] = &actor{spawn: &rocket.SpawnedActor{Kind: rocket.TrajectoryKindCar}, player: driver, vehicle: noActor}
+			updates := append([]update{{0, component, amount, byte(153)}, {0, component, boosting, byte(1)}}, tt.updates...)
+			clock := &frameClock{}
+			for frame := 0; frame < 12; frame++ {
+				for _, u := range updates {
+					if u.frame == frame {
+						s.update(frame, u.id, s.live[u.id], u.attribute, u.value)
+					}
+				}
+				s.link()
+				s.reportBoost(frame)
+				clock.times = append(clock.times, float64(frame)/10)
+			}
+			s.markRefills()
+			players := newRoster(&Timeline{})
+			players.add(s.live[driver], nil)
+			got := buildBoost(s.boost, players, clock)
+			if want := append([]Boost{{0, 0, 60, true}}, tt.want...); !reflect.DeepEqual(got, want) {
+				t.Fatalf("got %+v, want %+v", got, want)
+			}
+		})
+	}
+}
+
+func TestBuildBoostPickups(t *testing.T) {
+	replay, err := parsers.ParseFile(
+		"../../../samples/boxcars/ClearedHonorDuel.replay", parsers.ParseOptions{DecodeNetwork: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	timeline, err := Build(replay)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkTimeline(t, replay, timeline)
+	for _, tt := range []struct {
+		player, from, to int
+		want             []Boost
+	}{
+		{0, 236922, 238603, []Boost{{236922, 0, 58.8, true}, {238603, 0, 2.8, true}, {238603, 0, 100, true}}},
+		{2, 93266, 93720, []Boost{ // Refilled to the last sent amount.
+			{93266, 2, 100, true}, {93583, 2, 89.4, true}, {93583, 2, 100, true}, {93720, 2, 96.5, false},
+		}},
+	} {
+		var got []Boost
+		for _, boost := range timeline.Boost {
+			if boost.Player == tt.player && boost.Time >= tt.from && boost.Time <= tt.to {
+				got = append(got, boost)
+			}
+		}
+		if !reflect.DeepEqual(got, tt.want) {
+			t.Errorf("got %+v, want %+v", got, tt.want)
+		}
+	}
+}
+
+func TestCountDown(t *testing.T) {
+	s := newScan(&rocket.Replay{})
+	for _, timer := range []struct {
+		frame int
+		value int32
+	}{{1, 3}, {2, 3}, {3, 0}, {4, 3}} { // The second one is repeated at a keyframe.
+		s.update(timer.frame, 1, &actor{}, "TAGame.GameEvent_TA:ReplicatedGameStateTimeRemaining", timer.value)
+	}
+	got := countDown(s.timer, &frameClock{times: []float64{0, 1, 2.5, 4, 10, 11.5}})
+	want := []Countdown{{1000, 3}, {2000, 2}, {3000, 1}, {4000, 0}, {10000, 3}, {11000, 2}}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %+v, want %+v", got, want)
 	}
 }
 
