@@ -541,7 +541,16 @@ func (lookup *attributeLookup) forClass(name string) (*classAttributes, error) {
 	for current := name; current != ""; current = knownClassParents[current] {
 		if index, ok := lookup.classIndices[current]; ok {
 			if attributes, ok := lookup.classes[index]; ok {
-				return attributes, nil
+				if current == name {
+					return attributes, nil
+				}
+				return &classAttributes{
+					classObjectIndex: attributes.classObjectIndex,
+					className:        name,
+					parent:           attributes,
+					streams:          attributes.streams,
+					maxStreamID:      attributes.maxStreamID,
+				}, nil
 			}
 		}
 	}

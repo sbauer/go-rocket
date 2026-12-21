@@ -424,23 +424,62 @@ func TestDecodeNetworkWithoutFrameCount(t *testing.T) {
 }
 
 func TestDecodeNetworkStopsAtTrailingZeroFrame(t *testing.T) {
-	writer := &networkTestWriter{}
-	writer.frame(1.0, 0.1)
-	writer.write(0, 1)
-	writer.frame(0, 0)
-	writer.write(0, 1)
+	t.Run("trailing zero padding", func(t *testing.T) {
+		writer := &networkTestWriter{}
+		writer.frame(1.0, 0.1)
+		writer.write(0, 1)
+		writer.frame(0, 0)
+		writer.write(0, 1)
 
-	replay := networkTestReplay()
-	replay.Properties["NumFrames"].Value = int32(2)
-	replay.NetworkData = writer.data
+		replay := networkTestReplay()
+		replay.Properties["NumFrames"].Value = int32(2)
+		replay.NetworkData = writer.data
 
-	frames, err := decodeNetwork(replay)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(frames) != 1 || frames[0].Time != 1.0 {
-		t.Fatalf("got %+v, want 1 frame", frames)
-	}
+		frames, err := decodeNetwork(replay)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(frames) != 1 || frames[0].Time != 1.0 {
+			t.Fatalf("got %+v, want 1 frame", frames)
+		}
+	})
+
+	t.Run("trailing zero padding with newer trailer", func(t *testing.T) {
+		writer := &networkTestWriter{}
+		writer.frame(1.0, 0.1)
+		writer.write(0, 1)
+		writer.frame(0, 0)
+		writer.write(0xdeadbeef, 32)
+
+		replay := networkTestReplay()
+		replay.Properties["NumFrames"].Value = int32(2)
+		replay.NetworkData = writer.data
+
+		frames, err := decodeNetwork(replay)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(frames) != 1 || frames[0].Time != 1.0 {
+			t.Fatalf("got %+v, want 1 frame", frames)
+		}
+	})
+
+	t.Run("non-zero data after zero frame returns error", func(t *testing.T) {
+		writer := &networkTestWriter{}
+		writer.frame(1.0, 0.1)
+		writer.write(0, 1)
+		writer.frame(0, 0)
+		writer.frame(2.0, 0.1)
+		writer.write(0, 1)
+
+		replay := networkTestReplay()
+		replay.Properties["NumFrames"].Value = int32(3)
+		replay.NetworkData = writer.data
+
+		if _, err := decodeNetwork(replay); err == nil || !strings.Contains(err.Error(), "end of network data before expected frame count") {
+			t.Fatalf("got %v, want early end-of-stream error", err)
+		}
+	})
 }
 
 func encodeNetworkTestReplay(t *testing.T, network []byte) []byte {

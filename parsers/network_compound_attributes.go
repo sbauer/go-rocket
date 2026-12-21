@@ -17,8 +17,11 @@ func (decoder *networkDecoder) readStructuredAttribute(name string) (interface{}
 	case "TAGame.Ball_TA:AirResistance", "TAGame.CarComponent_Dodge_TA:DodgeImpulse",
 		"TAGame.CarComponent_DoubleJump_TA:DoubleJumpImpulse":
 		value = bits.vector(netVersion, 100)
-	case "TAGame.CarComponent_Dodge_TA:DodgeTorque",
-		"Engine.Actor:Location", "Engine.Actor:RelativeLocation", "Engine.Actor:Velocity":
+	case "TAGame.CarComponent_Dodge_TA:DodgeTorque":
+		value = bits.vector(netVersion, 1)
+	// These Engine.Actor attributes do not appear in the Boxcars replay corpus;
+	// their wire format and scale of 1 are unverified assumptions.
+	case "Engine.Actor:Location", "Engine.Actor:RelativeLocation", "Engine.Actor:Velocity":
 		value = bits.vector(netVersion, 1)
 	case "Engine.Actor:Rotation", "Engine.Actor:RelativeRotation":
 		value = bits.rotation()

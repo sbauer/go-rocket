@@ -347,9 +347,45 @@ func TestAttributeLookupHandlesSubclassAliasAndMissingIntermediate(t *testing.T)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if freeplayCar.className != "TAGame.Car_TA" {
-			t.Fatalf("got class %q, want TAGame.Car_TA", freeplayCar.className)
+		if freeplayCar.className != "TAGame.Car_Freeplay_TA" || freeplayCar.parent == nil || freeplayCar.parent.className != "TAGame.Car_TA" {
+			t.Fatalf("got class %q parent %+v, want TAGame.Car_Freeplay_TA -> TAGame.Car_TA", freeplayCar.className, freeplayCar.parent)
 		}
+	})
+
+	t.Run("fallback preserves requested class spawn trajectory", func(t *testing.T) {
+		replay := &rocket.Replay{
+			Objects: []string{
+				"Core.Object", "Engine.Actor",
+				"TAGame.Default__VoteActor_TA",
+				"TAGame.Default__KeepUpIndicator_TA",
+				"Engine.Actor:bHidden",
+			},
+			NetCache: []*rocket.ClassNetCache{
+				{ObjectIndex: 0, CacheID: 0},
+				{ObjectIndex: 1, ParentID: 0, CacheID: 1, Properties: []*rocket.NetCacheProperty{{ObjectIndex: 4, StreamID: 0}}},
+			},
+		}
+		lookup, err := newAttributeLookup(replay)
+		if err != nil {
+			t.Fatal(err)
+		}
+		vote, err := lookup.forObject(2)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if loc, rot, err := spawnTrajectoryForAttributes(vote); err != nil || loc || rot {
+			t.Fatalf("VoteActor_TA fallback: got %v, %v, %v; want false, false", loc, rot, err)
+		}
+		assertAttribute(t, replay, vote, 0, "Engine.Actor:bHidden")
+
+		indicator, err := lookup.forObject(3)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if loc, rot, err := spawnTrajectoryForAttributes(indicator); err != nil || !loc || !rot {
+			t.Fatalf("KeepUpIndicator_TA fallback: got %v, %v, %v; want true, true", loc, rot, err)
+		}
+		assertAttribute(t, replay, indicator, 0, "Engine.Actor:bHidden")
 	})
 }
 

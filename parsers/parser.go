@@ -312,7 +312,7 @@ func (parser *Parser) parsePropertyValue(reader io.Reader, typeName string, lega
 			err := readAsType(reader, &value)
 			return value, err
 		}
-		if first == "OnlinePlatform_Steam" {
+		if first == "OnlinePlatform_Steam" || first == "OnlinePlatform_PS4" {
 			return first, nil
 		}
 

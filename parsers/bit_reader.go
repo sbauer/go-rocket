@@ -22,6 +22,40 @@ func (reader *bitReader) readBit() (bool, error) {
 	return value != 0, err
 }
 
+// remainingBitsAreZero reports whether every unread bit in [skipStart, total-skipEnd)
+// is zero.
+func (reader *bitReader) remainingBitsAreZero(skipStart, skipEnd int) bool {
+	totalRemaining := (len(reader.data)-reader.byteOffset)*8 - int(reader.bitOffset)
+	if skipStart < 0 || skipEnd < 0 || skipStart+skipEnd >= totalRemaining {
+		return true
+	}
+	startBit := reader.byteOffset*8 + int(reader.bitOffset) + skipStart
+	checkBits := totalRemaining - skipStart - skipEnd
+	byteOffset := startBit / 8
+	bitOffset := startBit % 8
+	for checkBits > 0 {
+		count := 8 - bitOffset
+		if count > checkBits {
+			count = checkBits
+		}
+		mask := byte((uint16(1) << uint(count)) - 1)
+		if (reader.data[byteOffset]>>uint(bitOffset))&mask != 0 {
+			return false
+		}
+		checkBits -= count
+		bitOffset += count
+		if bitOffset == 8 {
+			byteOffset++
+			bitOffset = 0
+		}
+	}
+	return true
+}
+
+func (reader *bitReader) remainingBits() int {
+	return (len(reader.data)-reader.byteOffset)*8 - int(reader.bitOffset)
+}
+
 func (reader *bitReader) readBits(width int) (uint64, error) {
 	if width < 0 || width > 64 {
 		return 0, fmt.Errorf("invalid bit width: %d", width)

@@ -98,7 +98,10 @@ func (decoder *networkDecoder) readFrame() (rocket.NetworkFrame, bool, error) {
 		return rocket.NetworkFrame{}, false, fmt.Errorf("invalid delta %v", delta)
 	}
 	if time == 0 && delta == 0 {
-		return rocket.NetworkFrame{}, true, nil
+		if decoder.remainingIsTrailingPadding() {
+			return rocket.NetworkFrame{}, true, nil
+		}
+		return rocket.NetworkFrame{}, false, fmt.Errorf("end of network data before expected frame count")
 	}
 
 	frame := rocket.NetworkFrame{Time: time, Delta: delta}
@@ -116,6 +119,19 @@ func (decoder *networkDecoder) readFrame() (rocket.NetworkFrame, bool, error) {
 		}
 		frame.Actors = append(frame.Actors, replication)
 	}
+}
+
+func (decoder *networkDecoder) remainingIsTrailingPadding() bool {
+	if decoder.reader.remainingBitsAreZero(0, 0) {
+		return true
+	}
+	if !decoder.versionAtLeast(868, 24, 10) {
+		return false
+	}
+	if decoder.reader.remainingBits() <= 39 && decoder.reader.remainingBitsAreZero(32, 0) {
+		return true
+	}
+	return decoder.reader.remainingBitsAreZero(0, 32)
 }
 
 func (decoder *networkDecoder) readActor() (rocket.ActorReplication, error) {
