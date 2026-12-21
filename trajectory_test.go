@@ -183,58 +183,108 @@ func TestReplayTrajectoriesLinkPlayers(t *testing.T) {
 }
 
 func TestReplayTrajectoriesLinkLifetimes(t *testing.T) {
-	const car, player, team = 1, 2, 3
-	var (
-		name    = func(name string) rocket.AttributeUpdate { return rocket.AttributeUpdate{ObjectIndex: 4, Value: name} }
-		linkCar = rocket.ActorReplication{ActorID: car, Attributes: []rocket.AttributeUpdate{
-			{ObjectIndex: 3, Value: rocket.ActiveActor{Active: true, ActorID: player}},
+	const car, first, second, blue, orange, camera = 1, 2, 3, 4, 5, 6
+	replay := func(frames []rocket.NetworkFrame) *rocket.Replay {
+		return &rocket.Replay{Frames: frames, Objects: []string{
+			"Archetypes.Car.Car_Default", "TAGame.Default__PRI_TA", "Archetypes.Teams.Team0",
+			"Archetypes.Teams.Team1", "TAGame.Default__CameraSettingsActor_TA",
+			"Engine.Pawn:PlayerReplicationInfo", "Engine.PlayerReplicationInfo:PlayerName",
+			"Engine.PlayerReplicationInfo:Team",
 		}}
-		unlinkCar = rocket.ActorReplication{ActorID: car, Attributes: []rocket.AttributeUpdate{
-			{ObjectIndex: 3, Value: rocket.ActiveActor{ActorID: -1}},
-		}}
-		joinTeam    = rocket.AttributeUpdate{ObjectIndex: 5, Value: rocket.ActiveActor{Active: true, ActorID: team}}
-		spawnCar    = rocket.ActorReplication{ActorID: car, Spawn: &rocket.SpawnedActor{Kind: rocket.TrajectoryKindCar}}
-		spawnPlayer = rocket.ActorReplication{ActorID: player, Spawn: &rocket.SpawnedActor{ObjectIndex: 1}}
-		spawnTeam   = rocket.ActorReplication{ActorID: team, Spawn: &rocket.SpawnedActor{ObjectIndex: 2}}
-		first       = rocket.ActorReplication{ActorID: player, Attributes: []rocket.AttributeUpdate{name("first"), joinTeam}}
-		second      = rocket.ActorReplication{ActorID: player, Attributes: []rocket.AttributeUpdate{name("second"), joinTeam}}
-	)
-	remove := func(id int32) rocket.ActorReplication { return rocket.ActorReplication{ActorID: id, Deleted: true} }
-	type frame = []rocket.ActorReplication
+	}
+	type actor = rocket.ActorReplication
+	type frame = []actor
+	spawn := func(id, object int32) actor {
+		spawned := &rocket.SpawnedActor{ObjectIndex: object}
+		if id == car {
+			spawned.Kind = rocket.TrajectoryKindCar
+		}
+		return actor{ActorID: id, Spawn: spawned}
+	}
+	remove := func(id int32) actor { return actor{ActorID: id, Deleted: true} }
+	update := func(id, attribute int32, value interface{}) actor {
+		return actor{ActorID: id, Attributes: []rocket.AttributeUpdate{{ObjectIndex: attribute, Value: value}}}
+	}
+	drive := func(player int32) actor { return update(car, 5, rocket.ActiveActor{Active: true, ActorID: player}) }
+	exit := update(car, 5, rocket.ActiveActor{ActorID: -1})
+	name := func(id int32, name string) actor { return update(id, 6, name) }
+	join := func(id, team int32) actor { return update(id, 7, rocket.ActiveActor{Active: true, ActorID: team}) }
+	leave := func(id int32) actor { return update(id, 7, rocket.ActiveActor{ActorID: -1}) }
 
+	// Every case starts with a car, two teams, and player A on orange.
+	setup := frame{
+		spawn(camera, 4), spawn(car, 0), spawn(blue, 2), spawn(orange, 3),
+		spawn(first, 1), name(first, "A"), join(first, orange),
+	}
 	for _, tt := range []struct {
-		name   string
-		frames []frame
+		name       string
+		frames     []frame
+		wantPlayer string
+		wantTeam   int32 // -1 for no known team.
 	}{
 		{"player ID reused after unlink", []frame{
-			{spawnTeam, spawnCar, spawnPlayer, linkCar, first}, {unlinkCar}, {remove(player)}, {spawnPlayer, second},
-		}},
+			{drive(first)}, {exit}, {remove(first)}, {spawn(first, 1), name(first, "B"), join(first, blue)},
+		}, "A", 1},
 		{"player ID reused without unlink", []frame{
-			{spawnTeam, spawnCar, spawnPlayer, linkCar, first}, {remove(player)}, {spawnPlayer, second},
-		}},
+			{drive(first)}, {remove(first)}, {spawn(first, 1), name(first, "B"), join(first, blue)},
+		}, "A", 1},
 		{"player ID reused in one frame", []frame{
-			{spawnTeam, spawnCar, spawnPlayer, linkCar, first, remove(player), spawnPlayer, second},
-		}},
-		{"car deleted in its link frame", []frame{{spawnTeam, spawnCar, spawnPlayer, first, linkCar, remove(car)}}},
-		{"player deleted in its link frame", []frame{{spawnTeam, spawnCar, spawnPlayer, first, linkCar, remove(player)}}},
-		{"team deleted in its link frame", []frame{{spawnTeam, spawnCar, spawnPlayer, first, linkCar, remove(team)}}},
+			{drive(first), remove(first), spawn(first, 1), name(first, "B"), join(first, blue)},
+		}, "A", 1},
+		{"car deleted in its link frame", []frame{{drive(first), remove(car)}}, "A", 1},
+		{"player deleted in its link frame", []frame{{drive(first), remove(first)}}, "A", 1},
+		{"team deleted in its link frame", []frame{{drive(first), remove(orange)}}, "A", 1},
+		{"car unlinked in its link frame", []frame{{drive(first), exit, remove(first)}}, "A", 1},
+		{"player leaves team in link frame", []frame{{drive(first), leave(first)}}, "A", 1},
+		{"player joins and leaves team in one frame", []frame{
+			{spawn(second, 1), name(second, "B"), drive(second), join(second, blue), leave(second)},
+		}, "B", 0},
+		{"car linked after player leaves team", []frame{{leave(first)}, {drive(first)}}, "A", 1},
+		{"team deleted before car is linked", []frame{{remove(orange)}, {drive(first)}}, "A", 1},
+		{"new driver has another team", []frame{
+			{drive(first)}, {spawn(second, 1), name(second, "B"), join(second, blue), drive(second)},
+		}, "B", 0},
+		{"new driver has no known team", []frame{
+			{drive(first)}, {spawn(second, 1), name(second, "B"), drive(second)},
+		}, "B", -1},
+		{"new driver joins a team later", []frame{
+			{drive(first)}, {spawn(second, 1), name(second, "B"), drive(second)}, {join(second, blue)},
+		}, "B", 0},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			replay := &rocket.Replay{Objects: []string{
-				"Archetypes.Car.Car_Default", "TAGame.Default__PRI_TA", "Archetypes.Teams.Team1",
-				"Engine.Pawn:PlayerReplicationInfo", "Engine.PlayerReplicationInfo:PlayerName",
-				"Engine.PlayerReplicationInfo:Team",
-			}}
+			// An unrelated deletion must not change the result, wherever it occurs.
+			var events int
 			for _, actors := range tt.frames {
-				replay.Frames = append(replay.Frames, rocket.NetworkFrame{Actors: actors})
+				events += len(actors)
 			}
-			trajectories, err := replay.Trajectories()
-			if err != nil {
-				t.Fatal(err)
-			}
-			got := trajectories[0]
-			if got.Player == nil || got.Player.Name != "first" || got.Team == nil || *got.Team != 1 {
-				t.Fatalf("got player %+v team %v, want first on team 1", got.Player, got.Team)
+			for deletion := -1; deletion < events; deletion++ {
+				frames, event := []rocket.NetworkFrame{{Actors: setup}}, 0
+				for _, actors := range tt.frames {
+					var replications []actor
+					for _, replication := range actors {
+						replications = append(replications, replication)
+						if event == deletion {
+							replications = append(replications, remove(camera))
+						}
+						event++
+					}
+					frames = append(frames, rocket.NetworkFrame{Actors: replications})
+				}
+				trajectories, err := replay(frames).Trajectories()
+				if err != nil {
+					t.Fatal(err)
+				}
+				player, team := "", int32(-1)
+				if trajectories[0].Player != nil {
+					player = trajectories[0].Player.Name
+				}
+				if trajectories[0].Team != nil {
+					team = *trajectories[0].Team
+				}
+				if player != tt.wantPlayer || team != tt.wantTeam {
+					t.Errorf("camera deleted after event %d: got player %q on team %d, want %q on team %d",
+						deletion, player, team, tt.wantPlayer, tt.wantTeam)
+				}
 			}
 		})
 	}
@@ -301,12 +351,10 @@ func TestReplayTrajectoriesFromFixtures(t *testing.T) {
 					if trajectory.Player == nil || trajectory.Player.Name == "" {
 						t.Fatalf("car %d instance %d has no player", trajectory.ActorID, trajectory.Instance)
 					}
-					// A car can be gone before its player joins a team.
-					if trajectory.Team != nil {
-						players[trajectory.Player.Name] = *trajectory.Team
-					} else if len(trajectory.Samples) > 1 {
-						t.Errorf("car %d instance %d has no team", trajectory.ActorID, trajectory.Instance)
+					if trajectory.Team == nil {
+						t.Fatalf("car %d instance %d has no team", trajectory.ActorID, trajectory.Instance)
 					}
+					players[trajectory.Player.Name] = *trajectory.Team
 				} else {
 					balls++
 				}

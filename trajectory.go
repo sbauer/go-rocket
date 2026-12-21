@@ -61,6 +61,7 @@ type liveActor struct {
 	playerActor *int32            // The player actor linked to a car.
 	player      *TrajectoryPlayer // Set for player actors.
 	teamActor   *int32            // The team actor linked to a player.
+	team        *int32            // The last known team of a player.
 }
 
 // Trajectories derives car and ball movement from decoded network frames.
@@ -83,25 +84,25 @@ func (replay *Replay) Trajectories() ([]ActorTrajectory, error) {
 	live := make(map[int32]*liveActor)
 	instances := make(map[int32]int)
 
-	// Links can arrive in any order, so resolve them once a frame is complete.
+	// Links can arrive in any order, so resolve them once a frame is complete and
+	// before any of them changes.
 	resolveLinks := func() {
+		for _, actor := range live {
+			if actor.teamActor == nil {
+				continue
+			}
+			if team := live[*actor.teamActor]; team != nil {
+				if number, ok := teamNumber(replay.objectName(team.spawn.ObjectIndex)); ok {
+					actor.team = &number
+				}
+			}
+		}
 		for _, actor := range live {
 			if actor.trajectory < 0 || actor.playerActor == nil {
 				continue
 			}
-			player := live[*actor.playerActor]
-			if player == nil || player.player == nil {
-				continue
-			}
-			trajectories[actor.trajectory].Player = player.player
-			if player.teamActor == nil {
-				continue
-			}
-			if team := live[*player.teamActor]; team != nil {
-				number, ok := teamNumber(replay.objectName(team.spawn.ObjectIndex))
-				if known := trajectories[actor.trajectory].Team; ok && (known == nil || *known != number) {
-					trajectories[actor.trajectory].Team = &number
-				}
+			if player := live[*actor.playerActor]; player != nil && player.player != nil {
+				trajectories[actor.trajectory].setPlayer(player.player, player.team)
 			}
 		}
 	}
@@ -165,7 +166,7 @@ func (replay *Replay) Trajectories() ([]ActorTrajectory, error) {
 						})
 						continue
 					}
-					actor.link(id, replay.objectName(update.ObjectIndex), update.Value)
+					actor.link(id, replay.objectName(update.ObjectIndex), update.Value, resolveLinks)
 				}
 			}
 			if replication.Deleted {
@@ -187,15 +188,34 @@ func (trajectory *ActorTrajectory) addSample(sample PositionSample) {
 	trajectory.Samples = append(trajectory.Samples, sample)
 }
 
-// link records an attribute that connects cars, players, and teams.
-func (actor *liveActor) link(id int32, attribute string, value interface{}) {
+// setPlayer records the player controlling a car and a copy of their team,
+// which is nil if it is not known.
+func (trajectory *ActorTrajectory) setPlayer(player *TrajectoryPlayer, team *int32) {
+	trajectory.Player = player
+	if team == nil {
+		trajectory.Team = nil
+	} else if trajectory.Team == nil || *trajectory.Team != *team {
+		number := *team
+		trajectory.Team = &number
+	}
+}
+
+// link records an attribute that connects cars, players, and teams. It calls
+// resolveLinks before changing an existing link.
+func (actor *liveActor) link(id int32, attribute string, value interface{}, resolveLinks func()) {
+	setTarget := func(link **int32, target ActiveActor) {
+		if *link != nil && (!target.Active || **link != target.ActorID) {
+			resolveLinks()
+		}
+		*link = nil
+		if target.Active {
+			*link = &target.ActorID
+		}
+	}
 	switch attribute {
 	case "Engine.Pawn:PlayerReplicationInfo":
 		if target, ok := value.(ActiveActor); ok {
-			actor.playerActor = nil
-			if target.Active {
-				actor.playerActor = &target.ActorID
-			}
+			setTarget(&actor.playerActor, target)
 		}
 		return
 	case "Engine.PlayerReplicationInfo:PlayerName", "Engine.PlayerReplicationInfo:UniqueId",
@@ -213,10 +233,7 @@ func (actor *liveActor) link(id int32, attribute string, value interface{}) {
 	case UniqueID:
 		actor.player.UniqueID = &value
 	case ActiveActor:
-		actor.teamActor = nil
-		if value.Active {
-			actor.teamActor = &value.ActorID
-		}
+		setTarget(&actor.teamActor, value)
 	}
 }
 
