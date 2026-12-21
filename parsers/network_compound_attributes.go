@@ -17,7 +17,9 @@ func (decoder *networkDecoder) readStructuredAttribute(name string) (interface{}
 	case "TAGame.Ball_TA:AirResistance", "TAGame.CarComponent_Dodge_TA:DodgeImpulse",
 		"TAGame.CarComponent_Dodge_TA:DodgeTorque", "TAGame.CarComponent_DoubleJump_TA:DoubleJumpImpulse":
 		value = bits.vector(netVersion)
-	case "Engine.Actor:Rotation":
+	case "Engine.Actor:Location", "Engine.Actor:RelativeLocation", "Engine.Actor:Velocity":
+		value = bits.vector(netVersion)
+	case "Engine.Actor:Rotation", "Engine.Actor:RelativeRotation":
 		value = bits.rotation()
 	case "TAGame.CameraSettingsActor_TA:ProfileSettings", "TAGame.PRI_TA:CameraSettings":
 		value = decoder.cameraSettings(bits)

@@ -474,6 +474,9 @@ func TestNetworkOnlineProductVersions(t *testing.T) {
 			w.write(8, 31)
 			w.write(123, 32)
 		}, rocket.ProductCertification{Stat: 8, Value: 123}},
+		{"no notify", newer, "TAGame.ProductAttribute_NoNotify_TA", func(w *networkTestWriter) {}, nil},
+		{"quality", newer, "TAGame.ProductAttribute_Quality_TA", func(w *networkTestWriter) {}, nil},
+		{"blueprint", newer, "TAGame.ProductAttribute_Blueprint_TA", func(w *networkTestWriter) {}, nil},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -530,6 +533,22 @@ func TestNetworkTextAndServerID(t *testing.T) {
 
 func TestNetworkAdditionalAttributeTypes(t *testing.T) {
 	header := rocket.ReplayHeader{EngineVersion: 868, LicenseeVersion: 28, NetVersion: 10}
+	t.Run("actor location and relative rotation", func(t *testing.T) {
+		for _, name := range []string{"Engine.Actor:Location", "Engine.Actor:RelativeLocation", "Engine.Actor:Velocity"} {
+			writer := attributeTestWriter()
+			writer.vector(10, 100, -200, 300)
+			writer.write(1, 1)
+			assertNetworkAttribute(t, attributeTestDecoder(writer, header), name, rocket.Vector3f{X: 1, Y: -2, Z: 3})
+		}
+		writer := attributeTestWriter()
+		writer.write(1, 1)
+		writer.write(10, 8)
+		writer.write(0, 1)
+		writer.write(0, 1)
+		writer.write(1, 1)
+		yaw := int8(10)
+		assertNetworkAttribute(t, attributeTestDecoder(writer, header), "Engine.Actor:RelativeRotation", rocket.Rotation{Yaw: &yaw})
+	})
 	t.Run("legacy pickup", func(t *testing.T) {
 		writer := attributeTestWriter()
 		writer.write(1, 1)

@@ -312,6 +312,9 @@ func (parser *Parser) parsePropertyValue(reader io.Reader, typeName string, lega
 			err := readAsType(reader, &value)
 			return value, err
 		}
+		if first == "OnlinePlatform_Steam" {
+			return first, nil
+		}
 
 		second, err := readIdentifier(reader)
 		if err != nil {

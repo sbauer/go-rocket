@@ -77,6 +77,11 @@ func (decoder *networkDecoder) productValue(bits *attributeBits, index int32) in
 		return bits.text()
 	case "TAGame.ProductAttribute_Certified_TA":
 		return rocket.ProductCertification{Stat: uint32(bits.uint(31)), Value: bits.uint32()}
+	case "TAGame.ProductAttribute_Blueprint_TA", "TAGame.ProductAttribute_BlueprintCost_TA",
+		"TAGame.ProductAttribute_Currency_TA", "TAGame.ProductAttribute_NoNotify_TA",
+		"TAGame.ProductAttribute_Quality_TA", "TAGame.ProductAttribute_Series_TA",
+		"TAGame.ProductAttribute_UnlockMethod_TA":
+		return nil
 	default:
 		bits.err = fmt.Errorf("unsupported product attribute %q (object %d)", name, index)
 		return nil
