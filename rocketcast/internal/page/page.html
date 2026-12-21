@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:">
+<link rel="icon" href="data:,">
+<title>{{.Title}}</title>
+<style>
+{{.Style}}
+</style>
+</head>
+<body>
+<header class="score" aria-label="Score">
+  <div class="side blue"><span>Blue</span><output id="blue">0</output></div>
+  <div class="side orange"><span>Orange</span><output id="orange">0</output></div>
+</header>
+<canvas id="field" role="img" aria-label="The match seen from above. Blue defends the left goal."></canvas>
+<p id="notice" class="notice" hidden>This arena has a different shape. The lines show the standard field.</p>
+<div class="controls">
+  <button id="play" type="button" aria-label="Play">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path class="start" d="M6 3v18l15-9z"/><path class="pause" d="M5 3h5v18H5zM14 3h5v18h-5z"/></svg>
+  </button>
+  <span id="time">0:00</span>
+  <input id="scrubber" type="range" min="0" step="1" value="0" aria-label="Position in the match">
+  <span id="duration"></span>
+  <select id="speed" aria-label="Playback speed">
+    <option value="0.25">0.25×</option>
+    <option value="0.5">0.5×</option>
+    <option value="1" selected>1×</option>
+    <option value="2">2×</option>
+    <option value="4">4×</option>
+  </select>
+</div>
+<script id="timeline" type="application/json">{{.Timeline}}</script>
+{{range .Scripts}}<script>
+{{.}}</script>
+{{end}}</body>
+</html>
