@@ -212,10 +212,31 @@ func countDown(timer []Countdown, clock *frameClock) []Countdown {
 // boostPerSecond is how much boost a car uses. Recordings agree on it closely.
 const boostPerSecond = 100.0 / 3
 
+// drain returns what is left of a player's boost after boosting until a time.
+func drain(from Boost, until int) float64 {
+	return math.Max(0, from.Amount-float64(until-from.Time)/1000*boostPerSecond)
+}
+
+// refilled reports whether an inferred refill fits the amount at the end of the
+// boost at least as well as boosting on without it.
+func refilled(without, with Boost, car *actor, later []boostChange, clock *frameClock) bool {
+	for _, change := range later {
+		if change.car != car || change.inferred || change.active && change.amount == with.Amount && !change.refill {
+			continue // Of another car, or a repeated state.
+		}
+		if change.active || change.lost {
+			return true // The amount does not tell.
+		}
+		end := clock.ms(change.frame)
+		return math.Abs(change.amount-drain(with, end)) <= math.Abs(change.amount-drain(without, end))
+	}
+	return true
+}
+
 func buildBoost(changes []boostChange, players *roster, clock *frameClock) []Boost {
 	boosts := []Boost{}
 	last := make(map[int]Boost)
-	for _, change := range changes {
+	for i, change := range changes {
 		player, ok := players.find(change.player)
 		if !ok {
 			continue
@@ -224,14 +245,17 @@ func buildBoost(changes []boostChange, players *roster, clock *frameClock) []Boo
 		previous, ok := last[player]
 		left := previous.Amount
 		if previous.Active && !change.unlimited {
-			left = math.Max(0, left-float64(next.Time-previous.Time)/1000*boostPerSecond)
+			left = math.Round(drain(previous, next.Time)*10) / 10
+		}
+		if change.inferred && !refilled(previous, next, change.car, changes[i+1:], clock) {
+			continue
 		}
 		if ok && change.lost {
 			next.Amount = left
 		}
 		next.Amount = math.Round(next.Amount*10) / 10
 		if ok && previous.Active && change.refill && left < next.Amount {
-			boosts = append(boosts, Boost{next.Time, player, math.Round(left*10) / 10, true})
+			boosts = append(boosts, Boost{next.Time, player, left, true})
 		} else if ok && previous.Amount == next.Amount && previous.Active == next.Active {
 			continue
 		}

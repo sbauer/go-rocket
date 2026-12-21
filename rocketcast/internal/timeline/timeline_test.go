@@ -595,7 +595,7 @@ func TestScanBoostPickups(t *testing.T) {
 		unlimited        = "TAGame.CarComponent_Boost_TA:UnlimitedBoostRefCount"
 		older, newer     = "TAGame.VehiclePickup_TA:ReplicatedPickupData", "TAGame.VehiclePickup_TA:NewReplicatedPickupData"
 	)
-	const car, component, driver, pad, item = 1, 2, 3, 4, 5
+	const car, component, driver, pad, item = 0, 1, 2, 3, 4
 	type update struct {
 		frame     int
 		id        int32
@@ -623,6 +623,14 @@ func TestScanBoostPickups(t *testing.T) {
 		{"refilled to the last amount", []update{
 			{3, pad, older, taken}, {9, component, amount, byte(102)}, {9, component, boosting, byte(2)},
 		}, []Boost{{300, 0, 50, true}, {300, 0, 60, true}, {900, 0, 40, false}}},
+		{"pickup without a refill", []update{
+			{3, pad, older, taken}, {6, component, boosting, byte(1)}, // The second one is repeated at a keyframe.
+			{9, component, amount, byte(76)}, {9, component, boosting, byte(2)},
+		}, []Boost{{900, 0, 29.8, false}}},
+		{"car is lost in the same frame", []update{
+			{3, pad, older, taken},
+			{3, car, "TAGame.Car_TA:ReplicatedDemolishExtended", rocket.DemolitionExtended{SelfDemolish: true}},
+		}, []Boost{{300, 0, 50, false}}},
 		{"repeated at a keyframe", []update{
 			{3, pad, older, taken}, {3, component, amount, byte(255)}, {6, pad, older, taken}, {6, component, amount, byte(255)},
 		}, []Boost{{300, 0, 50, true}, {300, 0, 100, true}}},
@@ -633,14 +641,15 @@ func TestScanBoostPickups(t *testing.T) {
 		{"without a pickup", []update{{9, component, amount, byte(255)}}, []Boost{{900, 0, 100, true}}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			s := newScan(&rocket.Replay{})
-			for id, object := range map[int32]string{
-				component: "CarComponent_Boost", driver: "PRI", pad: "VehiclePickup_Boost_TA_1", item: "VehiclePickup_Item_TA_1",
-			} {
-				s.live[id] = &actor{spawn: &rocket.SpawnedActor{}, object: object, player: noActor, vehicle: car}
+			s := newScan(&rocket.Replay{Objects: []string{
+				car: "Car", component: "CarComponent_Boost", driver: "PRI",
+				pad: "VehiclePickup_Boost_TA_1", item: "VehiclePickup_Item_TA_1",
+			}})
+			for id := int32(car); id <= item; id++ {
+				s.spawn(0, 11, id, &rocket.SpawnedActor{ObjectIndex: id})
 			}
-			s.live[driver].isPlayer = true
-			s.live[car] = &actor{spawn: &rocket.SpawnedActor{Kind: rocket.TrajectoryKindCar}, player: driver, vehicle: noActor}
+			s.live[car].spawn.Kind, s.live[car].player = rocket.TrajectoryKindCar, driver
+			s.live[component].vehicle, s.live[driver].isPlayer = car, true
 			updates := append([]update{{0, component, amount, byte(153)}, {0, component, boosting, byte(1)}}, tt.updates...)
 			clock := &frameClock{}
 			for frame := 0; frame < 12; frame++ {
@@ -661,6 +670,20 @@ func TestScanBoostPickups(t *testing.T) {
 				t.Fatalf("got %+v, want %+v", got, want)
 			}
 		})
+	}
+}
+
+func TestBuildBoostRounding(t *testing.T) {
+	player := &actor{}
+	players := newRoster(&Timeline{})
+	players.add(player, nil)
+	// A millisecond of boosting is less than the amounts show.
+	got := buildBoost([]boostChange{
+		{frame: 0, player: player, amount: 100, active: true},
+		{frame: 1, player: player, amount: 100, active: true, refill: true},
+	}, players, &frameClock{times: []float64{0, 0.001}})
+	if want := []Boost{{0, 0, 100, true}}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %+v, want %+v", got, want)
 	}
 }
 

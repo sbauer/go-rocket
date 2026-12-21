@@ -54,6 +54,7 @@ type (
 		active      bool
 		unlimited   bool // The amount does not decrease while active.
 		refill      bool // The amount jumps because of a pickup.
+		inferred    bool // The game sent the pickup without an amount.
 		lost        bool // The car is gone, and the amount is from before it last boosted.
 	}
 	pickup struct {
@@ -155,6 +156,7 @@ func (s *scan) spawn(frame, last int, id int32, spawn *rocket.SpawnedActor) {
 	}
 	spawned := &actor{
 		spawn: spawn, object: s.object(spawn.ObjectIndex), start: frame, end: last, player: noActor, vehicle: noActor,
+		pickup: pickupState{car: noActor},
 	}
 	if spawn.Kind != "" {
 		spawned.instance = s.instances[id]
@@ -273,7 +275,7 @@ const maxRefillDelay = 2
 
 // markRefills finds the boost changes that come from pickups. The game does not
 // send an amount that equals the last one it sent, so a pickup without a change
-// during a boost restores that amount.
+// during a boost usually restores that amount.
 func (s *scan) markRefills() {
 	var unsent []boostChange
 	for _, pickup := range s.pickups {
@@ -285,8 +287,8 @@ func (s *scan) markRefills() {
 				continue
 			}
 			if change.frame >= pickup.frame {
-				if change.frame <= pickup.frame+maxRefillDelay && !change.lost {
-					change.refill, sent = true, true
+				if change.frame <= pickup.frame+maxRefillDelay {
+					change.refill, sent = !change.lost, true
 				}
 				break
 			}
@@ -294,7 +296,7 @@ func (s *scan) markRefills() {
 		}
 		if !sent && before != nil && before.active {
 			refill := *before
-			refill.frame, refill.refill = pickup.frame, true
+			refill.frame, refill.refill, refill.inferred = pickup.frame, true, true
 			unsent = append(unsent, refill)
 		}
 	}
