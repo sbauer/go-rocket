@@ -114,8 +114,10 @@ type Reservation struct {
 	Extra    *byte
 }
 
+// HonorDuelChallenge identifies the players in an accepted honor duel.
+// Challenger and Defender are nil when the duel is cleared.
 type HonorDuelChallenge struct {
-	Challenger, Defender UniqueID
+	Challenger, Defender *UniqueID
 }
 
 // Loadout contains the product IDs replicated for one team.
