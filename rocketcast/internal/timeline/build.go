@@ -158,14 +158,14 @@ func buildTracks(trajectory rocket.ActorTrajectory, end int, clock *frameClock) 
 		if end < lastFrame {
 			lastFrame = end
 		}
-		tracks = append(tracks, buildTrack(string(trajectory.Kind), samples[:count], clock.ms(lastFrame), clock))
+		tracks = append(tracks, buildTrack(string(trajectory.Kind), samples[:count], lastFrame, clock))
 		samples = samples[count:]
 	}
 	return tracks
 }
 
-func buildTrack(kind string, samples []rocket.PositionSample, end int, clock *frameClock) Track {
-	track := Track{Kind: kind, End: end, Times: sampleTimes(samples, clock, end)}
+func buildTrack(kind string, samples []rocket.PositionSample, lastFrame int, clock *frameClock) Track {
+	track := Track{Kind: kind, End: clock.ms(lastFrame), Times: sampleTimes(samples, clock, lastFrame)}
 	for i, sample := range samples {
 		var velocity rocket.Vector3f
 		if sample.LinearVelocity != nil {
@@ -209,10 +209,10 @@ func dropRepeatedBoost(changes []Boost) []Boost {
 
 // buildStats returns each player's scoreboard lines. When someone rejoins, the
 // game starts a new line and can keep repeating the old one, so only the newest
-// line counts.
+// line counts. It starts at zero, which the game does not send.
 func buildStats(s *scan, players *roster, clock *frameClock) []Stats {
 	lines := make(map[int][]*actor)
-	for player := range s.stats {
+	for _, player := range s.players {
 		if index, ok := players.find(player); ok {
 			lines[index] = append(lines[index], player)
 		}
@@ -220,13 +220,14 @@ func buildStats(s *scan, players *roster, clock *frameClock) []Stats {
 	stats := []Stats{}
 	for player, actors := range lines {
 		sort.Slice(actors, func(i, j int) bool { return actors[i].start < actors[j].start })
+		var reported [5]int
 		for i, line := range actors {
-			changes := s.stats[line]
+			changes := append([]statChange{{frame: line.start}}, s.stats[line]...)
 			if i+1 < len(actors) {
 				replaced := actors[i+1].start
 				changes = changes[:sort.Search(len(changes), func(j int) bool { return changes[j].frame >= replaced })]
 			}
-			var values, reported [5]int
+			var values [5]int
 			for j, change := range changes {
 				values[change.field] = change.value
 				if j+1 < len(changes) && changes[j+1].frame == change.frame || values == reported {
@@ -240,7 +241,7 @@ func buildStats(s *scan, players *roster, clock *frameClock) []Stats {
 			}
 		}
 	}
-	sort.Slice(stats, func(i, j int) bool {
+	sort.SliceStable(stats, func(i, j int) bool {
 		if stats[i].Time != stats[j].Time {
 			return stats[i].Time < stats[j].Time
 		}

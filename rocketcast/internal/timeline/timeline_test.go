@@ -39,6 +39,10 @@ func TestBuildFixtures(t *testing.T) {
 			demos: 1, cuts: 6, overtime: true,
 		},
 		{
+			// The player demolishes their own car four times.
+			name: "boxcars/3cdd", players: []string{"Drogings/1"},
+		},
+		{
 			// The only goal is one frame past the end of the recording.
 			name: "boxcars/07e9", players: []string{"Nadir/1"}, orange: 1, goals: []string{"Nadir"}, sentPerfect: true,
 		},
@@ -149,7 +153,7 @@ func checkTimeline(t *testing.T, replay *rocket.Replay, timeline *Timeline) {
 				if shift := at - clock.ms(sample.Frame); shift < -150 || shift > 150 {
 					t.Fatalf("track %d sample %d moved by %d ms", next-1, i, shift)
 				}
-				if i > 0 && at <= track.Times[i-1] || at < 0 || at > track.End {
+				if i > 0 && at < track.Times[i-1] || at < 0 || at > track.End {
 					t.Fatalf("track %d has time %d after %v, ending at %d", next-1, at, track.Times[:i], track.End)
 				}
 				want := [3]float32{sample.Position.X, sample.Position.Y, sample.Position.Z}
@@ -172,6 +176,38 @@ func checkTimeline(t *testing.T, replay *rocket.Replay, timeline *Timeline) {
 	}
 	if next != len(timeline.Tracks) {
 		t.Fatalf("checked %d of %d tracks", next, len(timeline.Tracks))
+	}
+
+	// Boosting ends with the car, and nobody drives two cars at once. The game
+	// can briefly record that at a kickoff, but not in the replays tested here.
+	cars := make(map[int][]Track)
+	for _, track := range timeline.Tracks {
+		if track.Kind != "car" || track.Player == nil {
+			continue
+		}
+		for _, other := range cars[*track.Player] {
+			if track.Times[0] < other.End && other.Times[0] < track.End {
+				t.Errorf("player %d has a car from %d to %d and another from %d to %d",
+					*track.Player, track.Times[0], track.End, other.Times[0], other.End)
+			}
+		}
+		cars[*track.Player] = append(cars[*track.Player], track)
+	}
+	boosting := make(map[int]bool)
+	for i, boost := range timeline.Boost {
+		boosting[boost.Player] = boost.Active
+		if i+1 < len(timeline.Boost) && timeline.Boost[i+1].Time == boost.Time {
+			continue
+		}
+		for player, active := range boosting {
+			driving := false
+			for _, car := range cars[player] {
+				driving = driving || car.Times[0] <= boost.Time && (boost.Time < car.End || car.End == timeline.Duration)
+			}
+			if active && !driving {
+				t.Errorf("player %d boosts without a car at %d", player, boost.Time)
+			}
+		}
 	}
 
 	// The last scoreboard line of everyone still present matches the header.
@@ -391,7 +427,9 @@ func TestBuildEvents(t *testing.T) {
 	}; !reflect.DeepEqual(timeline.Boost, want) {
 		t.Errorf("got boost %+v, want %+v", timeline.Boost, want)
 	}
-	if want := []Stats{{Time: 400, Player: 1, Goals: 1}, {Time: 600, Player: 1, Goals: 2}}; !reflect.DeepEqual(timeline.Stats, want) {
+	if want := []Stats{
+		{Time: 400, Player: 1, Goals: 1}, {Time: 500, Player: 1}, {Time: 600, Player: 1, Goals: 2},
+	}; !reflect.DeepEqual(timeline.Stats, want) {
 		t.Errorf("got stats %+v, want %+v", timeline.Stats, want)
 	}
 }
@@ -399,16 +437,186 @@ func TestBuildEvents(t *testing.T) {
 func TestBuildStatsUsesNewestLine(t *testing.T) {
 	const old, rejoined = 0, 1
 	id := &rocket.UniqueID{SystemID: 1, RemoteID: uint64(1)}
-	actors := []*actor{{uniqueID: id, start: 0}, {uniqueID: id, start: 2}}
-	s := &scan{stats: map[*actor][]statChange{
-		actors[old]:      {{1, 0, 50}, {3, 0, 50}, {3, 1, 1}}, // Repeated after the player rejoined.
-		actors[rejoined]: {{3, 0, 10}},
-	}}
-	players := newRoster(&Timeline{})
-	players.add(actors[old], nil)
-	got := buildStats(s, players, &frameClock{times: []float64{0, 1, 2, 3}})
-	if want := []Stats{{Time: 1000, Score: 50}, {Time: 3000, Score: 10}}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("got %+v, want %+v", got, want)
+	for _, tt := range []struct {
+		name string
+		line []statChange // Of the player's second actor, which starts at frame 2.
+		want []Stats
+	}{
+		{"scores at once", []statChange{{2, 0, 10}}, []Stats{{Time: 1000, Score: 50}, {Time: 2000, Score: 10}}},
+		{"scores later", []statChange{{3, 0, 10}}, []Stats{{Time: 1000, Score: 50}, {Time: 2000}, {Time: 3000, Score: 10}}},
+		{"never scores", nil, []Stats{{Time: 1000, Score: 50}, {Time: 2000}}},
+		{"sends zeros", []statChange{{2, 0, 0}, {3, 1, 0}}, []Stats{{Time: 1000, Score: 50}, {Time: 2000}}},
+		{"keeps the score", []statChange{{2, 0, 50}}, []Stats{{Time: 1000, Score: 50}}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			actors := []*actor{{uniqueID: id, start: 0}, {uniqueID: id, start: 2}}
+			s := &scan{players: actors, stats: map[*actor][]statChange{
+				actors[old]: {{1, 0, 50}, {3, 0, 50}, {3, 1, 1}}, // Repeated after the player rejoined.
+			}}
+			if tt.line != nil {
+				s.stats[actors[rejoined]] = tt.line
+			}
+			players := newRoster(&Timeline{})
+			players.add(actors[old], nil)
+			got := buildStats(s, players, &frameClock{times: []float64{0, 1, 2, 3}})
+			if !reflect.DeepEqual(got, tt.want) {
+				t.Fatalf("got %+v, want %+v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestSampleTimes(t *testing.T) {
+	// Each movement takes 50 ms at the car's speed. With shorter frames, the
+	// corrected times run ahead of the recorded ones.
+	fast := func(frames int) (samples []rocket.PositionSample) {
+		for i := 0; i < frames; i++ {
+			samples = append(samples, rocket.PositionSample{
+				Frame: i, Position: rocket.Vector3f{X: float32(i) * 50}, LinearVelocity: &rocket.Vector3f{X: 1000},
+			})
+		}
+		return samples
+	}
+	at := func(times ...float64) *frameClock { return &frameClock{times: times} }
+	for _, tt := range []struct {
+		name  string
+		clock *frameClock
+		want  []int
+	}{
+		{"no time at the start", at(0, 0, 0), []int{0, 0, 0}},
+		{"no time after a cut", at(0.1, 0.1), []int{100, 100}},
+		{"less than a millisecond", at(0.1, 0.1002, 0.1004), []int{100, 100, 100}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got := sampleTimes(fast(len(tt.clock.times)), tt.clock, len(tt.clock.times)-1)
+			if !reflect.DeepEqual(got, tt.want) {
+				t.Fatalf("got %v, want %v", got, tt.want)
+			}
+		})
+	}
+
+	t.Run("late estimates at the end", func(t *testing.T) {
+		clock := at()
+		for i := 0; i < 20; i++ {
+			clock.times = append(clock.times, float64(i)*0.03)
+		}
+		got := sampleTimes(fast(20), clock, 19)
+		for i := 1; i < len(got); i++ {
+			if step := got[i] - got[i-1]; step < 14 {
+				t.Fatalf("got a step of %d ms at sample %d: %v", step, i, got)
+			}
+		}
+		if got[10] <= 330 || got[19] != 570 {
+			t.Fatalf("got times %v, want them to run late and end at 570", got)
+		}
+
+		// A repeated sample pulls the estimate back, but not before the last one.
+		samples := fast(21)
+		samples[11].Position = samples[10].Position
+		clock.times = append(clock.times[:11], clock.times[10:]...)
+		if got := sampleTimes(samples, clock, 20); got[11] != got[10] {
+			t.Fatalf("got times %v, want the repeated sample 11 at the time of sample 10", got)
+		}
+	})
+}
+
+// A demolished car and its boost component stay in the recording for a while,
+// so a keyframe can repeat their state after the player has a new car.
+func TestScanBoostEndsWithCar(t *testing.T) {
+	const (
+		vehicle, amount = "TAGame.CarComponent_TA:Vehicle", "TAGame.CarComponent_Boost_TA:ReplicatedBoostAmount"
+		boosting        = "TAGame.CarComponent_TA:ReplicatedActive"
+	)
+	self := rocket.Demolition{
+		Attacker: rocket.ActiveActor{ActorID: -1}, Victim: rocket.ActiveActor{Active: true, ActorID: 1},
+	}
+	player := &actor{isPlayer: true}
+	s := newScan(&rocket.Replay{})
+	addCar := func(car, component int32) {
+		s.live[car] = &actor{spawn: &rocket.SpawnedActor{Kind: rocket.TrajectoryKindCar}, player: 9, vehicle: noActor}
+		s.live[component] = &actor{
+			spawn: &rocket.SpawnedActor{}, object: "CarComponent_Boost", player: noActor, vehicle: car,
+		}
+	}
+	s.live[9] = player
+	player.spawn, player.player, player.vehicle = &rocket.SpawnedActor{}, noActor, noActor
+	update := func(frame int, id int32, attribute string, value interface{}) {
+		s.update(frame, id, s.live[id], attribute, value)
+	}
+	finish := func(frame int) { s.link(); s.reportBoost(frame) }
+
+	addCar(1, 2)
+	update(0, 2, amount, byte(255))
+	update(0, 2, boosting, byte(1))
+	finish(0)
+	update(1, 1, "TAGame.Car_TA:ReplicatedDemolish", self)
+	finish(1)
+	addCar(3, 4)
+	update(2, 4, amount, byte(51))
+	finish(2)
+	update(3, 2, amount, byte(255))
+	update(3, 2, boosting, byte(1))
+	finish(3)
+	s.remove(4, 2)
+	finish(4)
+	// The next car can also appear before the last one is gone.
+	addCar(5, 6)
+	update(5, 6, amount, byte(102))
+	finish(5)
+	s.remove(6, 3)
+	finish(6)
+
+	want := []boostChange{
+		{0, player, 100, true}, {1, player, 100, false}, {2, player, 20, false}, {5, player, 40, false},
+	}
+	if !reflect.DeepEqual(s.boost, want) {
+		t.Fatalf("got %+v, want %+v", s.boost, want)
+	}
+}
+
+func TestScanDemolish(t *testing.T) {
+	const attribute = "TAGame.Car_TA:ReplicatedDemolish"
+	link := func(id int32) rocket.ActiveActor { return rocket.ActiveActor{Active: true, ActorID: id} }
+	none, zero := rocket.ActiveActor{ActorID: -1}, rocket.ActiveActor{}
+	const attacker, victim = 0, 1
+	for _, tt := range []struct {
+		name         string
+		car          int32
+		attribute    string
+		value        interface{}
+		hidden, demo bool
+	}{
+		{"demolition", victim, attribute, rocket.Demolition{Attacker: link(attacker), Victim: link(victim)}, true, true},
+		{"extended", victim, attribute + "Extended",
+			rocket.DemolitionExtended{Attacker: link(attacker), Victim: link(victim)}, true, true},
+		{"custom effect", victim, attribute + "_CustomFX",
+			rocket.DemolitionFX{Demolition: rocket.Demolition{Attacker: link(attacker), Victim: link(victim)}}, true, true},
+		{"unset attacker", victim, attribute, rocket.Demolition{Attacker: zero, Victim: link(victim)}, true, false},
+		{"own demolition", victim, attribute + "Extended",
+			rocket.DemolitionExtended{SelfDemolish: true, Attacker: none, Victim: none}, true, false},
+		{"goal explosion", victim, attribute + "GoalExplosion",
+			rocket.Demolition{Attacker: link(attacker), Victim: link(victim)}, true, false},
+		{"goal explosion owner", victim, attribute + "Extended",
+			rocket.DemolitionExtended{GoalExplosionOwner: link(5), Attacker: link(attacker), Victim: link(victim)}, true, false},
+		{"cleared", attacker, attribute, rocket.Demolition{Attacker: none, Victim: zero}, false, false},
+		{"unknown type", attacker, attribute + "Future", []int{1}, false, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			s := newScan(&rocket.Replay{})
+			for _, id := range []int32{attacker, victim} {
+				car := &actor{spawn: &rocket.SpawnedActor{Kind: rocket.TrajectoryKindCar}, player: noActor, end: 10}
+				s.live[id], s.drivers[car] = car, &actor{isPlayer: true}
+			}
+			car := s.live[tt.car]
+			s.update(3, tt.car, car, tt.attribute, tt.value)
+			s.update(4, tt.car, car, tt.attribute, tt.value) // Repeated at a keyframe.
+			if car.hidden != tt.hidden || tt.hidden && car.end != 3 {
+				t.Errorf("got hidden %v at %d, want %v", car.hidden, car.end, tt.hidden)
+			}
+			if got := len(s.demos); got != map[bool]int{true: 1}[tt.demo] {
+				t.Errorf("got %d demos, want one: %v", got, tt.demo)
+			}
+		})
 	}
 }
 

@@ -36,7 +36,11 @@ type Player struct {
 }
 
 // Track is the uninterrupted movement of one car or ball. It is on the field
-// from the first of its times until End.
+// from the first of its times until just before End, when a track that continues
+// after a cut can start. A track whose End is Timeline.Duration is still on the
+// field at that time. The game can briefly give a player two cars at a kickoff.
+//
+// Times never decrease. If several are equal, the last one applies.
 //
 // Positions and velocities are X, Y, Z triples in Unreal units and Unreal units
 // per second. Rotations are X, Y, Z, W quaternions multiplied by RotationScale.
@@ -82,7 +86,8 @@ type Phase struct {
 }
 
 // Boost is a player's boost, from 0 to 100. The game reports it when boosting
-// ends, so while Active it changes gradually to the player's next amount.
+// ends, so while Active it changes gradually to the player's next amount. If
+// the player loses the car first, that is the last reported amount.
 type Boost struct {
 	Time   int     `json:"t"`
 	Player int     `json:"player"`

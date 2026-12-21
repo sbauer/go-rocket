@@ -13,6 +13,7 @@ type actor struct {
 	instance int // Matches rocket.ActorTrajectory.Instance for cars and balls.
 	start    int
 	end      int // The last frame in which the actor is visible.
+	hidden   bool
 	removed  bool
 
 	player  int32 // Cars: the linked player actor, or noActor.
@@ -25,7 +26,8 @@ type actor struct {
 
 	amount       *float64 // Boost components.
 	boosting     bool
-	boostChanged bool // The change is not in scan.boost yet.
+	boostChanged bool   // The change is not in scan.boost yet.
+	car, driver  *actor // Whom scan.boost last reported the component for.
 }
 
 const noActor = -1
@@ -56,6 +58,7 @@ type scan struct {
 	live      map[int32]*actor
 	instances map[int32]int
 
+	players []*actor                 // In the order they were first named.
 	tracked map[trajectoryKey]*actor // Cars and balls.
 	drivers map[*actor]*actor        // The last known player actor of each car.
 	stats   map[*actor][]statChange
@@ -68,6 +71,8 @@ type scan struct {
 	demos     []demolition
 
 	changedBoost []*actor
+	activeBoost  []*actor          // Components of visible cars that are in scan.boost.
+	latestBoost  map[*actor]*actor // The last reported component of each player.
 	seconds      *int
 	overtime     bool
 }
@@ -80,12 +85,16 @@ var statFields = map[string]int{
 	"TAGame.PRI_TA:MatchShots":   4,
 }
 
-func scanFrames(replay *rocket.Replay) *scan {
-	s := &scan{
+func newScan(replay *rocket.Replay) *scan {
+	return &scan{
 		replay: replay, live: make(map[int32]*actor), instances: make(map[int32]int),
 		tracked: make(map[trajectoryKey]*actor), drivers: make(map[*actor]*actor),
-		stats: make(map[*actor][]statChange),
+		stats: make(map[*actor][]statChange), latestBoost: make(map[*actor]*actor),
 	}
+}
+
+func scanFrames(replay *rocket.Replay) *scan {
+	s := newScan(replay)
 	last := len(replay.Frames) - 1
 	for frame := range replay.Frames {
 		for _, replication := range replay.Frames[frame].Actors {
@@ -95,7 +104,7 @@ func scanFrames(replay *rocket.Replay) *scan {
 			}
 			if current := s.live[id]; current != nil {
 				for _, update := range replication.Attributes {
-					s.update(frame, current, s.object(update.ObjectIndex), update.Value)
+					s.update(frame, id, current, s.object(update.ObjectIndex), update.Value)
 				}
 			}
 			if replication.Deleted {
@@ -159,8 +168,8 @@ func (s *scan) remove(frame int, id int32) {
 }
 
 func (a *actor) hide(frame int) {
-	if frame < a.end {
-		a.end = frame
+	if !a.hidden {
+		a.hidden, a.end = true, frame
 	}
 }
 
@@ -178,19 +187,43 @@ func (s *scan) link() {
 }
 
 // reportBoost records changed boost amounts. An amount can arrive before the
-// links to its car and player, so it waits until both are known.
+// links to its car and player, so it waits until both are known. Boosting ends
+// with the car, whose component can outlive it and repeat its last state.
 func (s *scan) reportBoost(frame int) {
+	active := s.activeBoost[:0]
+	for _, component := range s.activeBoost {
+		if component.removed || component.car.hidden {
+			// The player can already have another car.
+			if s.latestBoost[component.driver] == component {
+				s.boost = append(s.boost, boostChange{frame, component.driver, *component.amount, false})
+			}
+			continue
+		}
+		active = append(active, component)
+	}
+	s.activeBoost = active
+
 	waiting := s.changedBoost[:0]
 	for _, component := range s.changedBoost {
 		if component.removed {
 			continue
 		}
-		player := s.drivers[s.live[component.vehicle]]
+		car := s.live[component.vehicle]
+		if car != nil && car.hidden {
+			component.boostChanged = false
+			continue
+		}
+		player := s.drivers[car]
 		if player == nil || component.amount == nil {
 			waiting = append(waiting, component)
 			continue
 		}
 		component.boostChanged = false
+		if component.car == nil {
+			s.activeBoost = append(s.activeBoost, component)
+		}
+		component.car, component.driver = car, player
+		s.latestBoost[player] = component
 		s.boost = append(s.boost, boostChange{frame, player, *component.amount, component.boosting})
 	}
 	s.changedBoost = waiting
@@ -203,7 +236,7 @@ func (s *scan) changeBoost(component *actor) {
 	}
 }
 
-func (s *scan) update(frame int, current *actor, attribute string, value interface{}) {
+func (s *scan) update(frame int, id int32, current *actor, attribute string, value interface{}) {
 	if field, ok := statFields[attribute]; ok {
 		if number, ok := value.(int32); ok {
 			s.stats[current] = append(s.stats[current], statChange{frame, field, int(number)})
@@ -211,7 +244,7 @@ func (s *scan) update(frame int, current *actor, attribute string, value interfa
 		return
 	}
 	if strings.HasPrefix(attribute, "TAGame.Car_TA:ReplicatedDemolish") {
-		s.demolish(frame, current, attribute, value)
+		s.demolish(frame, id, current, attribute, value)
 		return
 	}
 
@@ -233,6 +266,9 @@ func (s *scan) update(frame int, current *actor, attribute string, value interfa
 		}
 	case "Engine.PlayerReplicationInfo:PlayerName":
 		if name, ok := value.(string); ok {
+			if !current.isPlayer {
+				s.players = append(s.players, current)
+			}
 			current.isPlayer, current.name = true, name
 		}
 	case "Engine.PlayerReplicationInfo:UniqueId":
@@ -320,22 +356,30 @@ func (s *scan) reportClock(frame int) {
 // demolish hides a demolished car and records who did it. The game repeats the
 // attribute at keyframes and clears it later, and also uses it without an
 // attacker when a car is removed.
-func (s *scan) demolish(frame int, car *actor, attribute string, value interface{}) {
+func (s *scan) demolish(frame int, id int32, car *actor, attribute string, value interface{}) {
 	var attacker, victim rocket.ActiveActor
+	uncredited := attribute == "TAGame.Car_TA:ReplicatedDemolishGoalExplosion"
 	switch demo := value.(type) {
 	case rocket.Demolition:
 		attacker, victim = demo.Attacker, demo.Victim
 	case rocket.DemolitionExtended:
 		attacker, victim = demo.Attacker, demo.Victim
+		uncredited = demo.GoalExplosionOwner.Active
+		if demo.SelfDemolish {
+			// The game leaves the victim unset.
+			uncredited, victim = true, rocket.ActiveActor{Active: true, ActorID: id}
+		}
 	case rocket.DemolitionFX:
 		attacker, victim = demo.Demolition.Attacker, demo.Demolition.Victim
+	default:
+		return
 	}
-	if s.live[victim.ActorID] != car || car.demo == value {
+	if !victim.Active || victim.ActorID != id || car.demo == value {
 		return
 	}
 	car.demo = value
 	car.hide(frame)
-	if attribute == "TAGame.Car_TA:ReplicatedDemolishGoalExplosion" || attacker.ActorID == victim.ActorID {
+	if uncredited || !attacker.Active || attacker.ActorID == id {
 		return
 	}
 	s.link()

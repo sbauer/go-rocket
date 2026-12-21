@@ -63,10 +63,11 @@ const (
 // A frame's time is when the recording received a sample, which varies from
 // when the sample was taken. Positions and velocities agree with each other, so
 // the time between two samples follows from the distance between them. Samples
-// keep their order, stay within maxShift of their frames, and do not leave the
-// track, which ends at end.
-func sampleTimes(samples []rocket.PositionSample, clock *frameClock, end int) []int {
+// keep their order and stay within maxShift of their frames. Towards the end of
+// the track the limit shrinks, so that they do not pass it or bunch up there.
+func sampleTimes(samples []rocket.PositionSample, clock *frameClock, lastFrame int) []int {
 	times := make([]int, len(samples))
+	end := clock.times[lastFrame]
 	var estimate float64
 	for i, sample := range samples {
 		recorded := clock.times[sample.Frame]
@@ -76,18 +77,12 @@ func sampleTimes(samples []rocket.PositionSample, clock *frameClock, end int) []
 			step := recorded - clock.times[samples[i-1].Frame]
 			estimate += movementStep(samples[i-1], sample, step)
 			estimate += (recorded - estimate) * clockPull
-			estimate = math.Max(recorded-maxShift, math.Min(recorded+maxShift, estimate))
+			latest := recorded + math.Min(maxShift, (end-recorded)/2)
+			estimate = math.Max(recorded-maxShift, math.Min(latest, estimate))
 		}
 		times[i] = milliseconds(estimate)
-	}
-	for i := 1; i < len(times); i++ {
-		if times[i] <= times[i-1] {
-			times[i] = times[i-1] + 1
-		}
-	}
-	for i := len(times) - 1; i >= 0; i-- {
-		if latest := end - (len(times) - 1 - i); times[i] > latest {
-			times[i] = latest
+		if i > 0 && times[i] < times[i-1] {
+			times[i] = times[i-1]
 		}
 	}
 	return times
