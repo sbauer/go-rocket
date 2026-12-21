@@ -814,6 +814,37 @@ func TestParseNetVersionBoundary(t *testing.T) {
 	}
 }
 
+func TestParseHeaderRejectsOutOfRangeVersions(t *testing.T) {
+	tests := []struct {
+		name         string
+		major, minor uint32
+		netVersion   uint32
+		hasNet       bool
+		want         string
+	}{
+		{"engine version", 0x80000000, 18, 0, false, "engine version out of range"},
+		{"licensee version", 868, 0x80000000, 0, false, "licensee version out of range"},
+		{"network version", 868, 18, 0x80000000, true, "network version out of range"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var header bytes.Buffer
+			writeValue(t, &header, tt.major)
+			writeValue(t, &header, tt.minor)
+			if tt.hasNet {
+				writeValue(t, &header, tt.netVersion)
+			}
+			writeString(t, &header, "Replay")
+			writeString(t, &header, "None")
+
+			_, err := Parse(source.FromBytes(replayWithHeader(t, &header)))
+			if err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("got %v, want error containing %q", err, tt.want)
+			}
+		})
+	}
+}
+
 func TestBodyParserRejectsNegativeCounts(t *testing.T) {
 	sections := []string{"levels", "keyframes", "network data", "debug data", "tickmarks", "packages", "objects", "names", "class indices", "network cache"}
 	for index, section := range sections {

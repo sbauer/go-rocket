@@ -3,6 +3,7 @@ package parsers
 import (
 	"fmt"
 	"io"
+	"strconv"
 	"strings"
 
 	"github.com/sbauer/go-rocket"
@@ -141,7 +142,11 @@ func (decoder *networkDecoder) readAttribute(name string) (interface{}, error) {
 			if !ok {
 				return nil, fmt.Errorf("BuildVersion property is not a string")
 			}
-			if version >= "221120.42953.406184" {
+			isText, err := buildVersionAtLeast(version, 221120, 42953, 406184)
+			if err != nil {
+				return nil, fmt.Errorf("BuildVersion %q: %w", version, err)
+			}
+			if isText {
 				return decoder.reader.readText()
 			}
 		}
@@ -224,6 +229,41 @@ func (reader *bitReader) readFixedText(count int) (string, error) {
 		data = data[:index]
 	}
 	return decodeWindows1252(data), nil
+}
+
+func buildVersionAtLeast(version string, target ...uint64) (bool, error) {
+	if version == "" {
+		return false, fmt.Errorf("empty version")
+	}
+	parts := strings.Split(version, ".")
+	parsed := make([]uint64, len(parts))
+	for i, part := range parts {
+		if part == "" {
+			return false, fmt.Errorf("empty version segment")
+		}
+		value, err := strconv.ParseUint(part, 10, 64)
+		if err != nil {
+			return false, err
+		}
+		parsed[i] = value
+	}
+	limit := len(parsed)
+	if len(target) > limit {
+		limit = len(target)
+	}
+	for i := 0; i < limit; i++ {
+		var got, want uint64
+		if i < len(parsed) {
+			got = parsed[i]
+		}
+		if i < len(target) {
+			want = target[i]
+		}
+		if got != want {
+			return got > want, nil
+		}
+	}
+	return true, nil
 }
 
 func (decoder *networkDecoder) versionAtLeast(engine, licensee, network int) bool {

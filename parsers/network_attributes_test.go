@@ -519,7 +519,12 @@ func TestNetworkTextAndServerID(t *testing.T) {
 		isText        bool
 	}{
 		{"old", "221119.00000.000000", false},
-		{"new", "221120.42953.406184", true},
+		{"two-segment old", "220929.397994", false},
+		{"shorter middle segment below cutoff", "221120.9999.999999", false},
+		{"just below cutoff", "221120.42953.406183", false},
+		{"exact cutoff", "221120.42953.406184", true},
+		{"longer middle segment above cutoff", "221120.100000.0", true},
+		{"newer build with shorter middle segment", "261001.2867.529371", true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			writer := attributeTestWriter()
@@ -625,12 +630,19 @@ func TestNetworkAttributeErrors(t *testing.T) {
 		}
 	})
 	t.Run("invalid build version", func(t *testing.T) {
-		for _, property := range []*rocket.Property{nil, {Value: int32(2)}} {
+		for _, property := range []*rocket.Property{
+			nil,
+			{Value: int32(2)},
+			{Value: ""},
+			{Value: "221120..1"},
+			{Value: "221120.abc.1"},
+			{Value: "-221120.42953.406184"},
+		} {
 			decoder := attributeTestDecoder(attributeTestWriter(), header)
 			decoder.replay.Properties["BuildVersion"] = property
 			_, err := decoder.readAttribute("ProjectX.GRI_X:GameServerID")
 			if err == nil || !strings.Contains(err.Error(), "BuildVersion") {
-				t.Fatalf("got %v", err)
+				t.Fatalf("property %+v: got %v", property, err)
 			}
 		}
 	})

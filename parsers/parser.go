@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"io/ioutil"
+	"math"
 	"strings"
 	"unicode/utf16"
 	"unicode/utf8"
@@ -345,13 +346,22 @@ func (parser *Parser) parseHeader(reader io.Reader, replay *rocket.Replay, heade
 	if err := readAsType(reader, &headerInfo.EngineVersion); err != nil {
 		return err
 	}
+	if headerInfo.EngineVersion > math.MaxInt32 {
+		return fmt.Errorf("engine version out of range: %d", headerInfo.EngineVersion)
+	}
 	if err := readAsType(reader, &headerInfo.LicenseeVersion); err != nil {
 		return err
+	}
+	if headerInfo.LicenseeVersion > math.MaxInt32 {
+		return fmt.Errorf("licensee version out of range: %d", headerInfo.LicenseeVersion)
 	}
 
 	if headerInfo.supportsNetVersion() {
 		if err := readAsType(reader, &netVersion); err != nil {
 			return err
+		}
+		if netVersion > math.MaxInt32 {
+			return fmt.Errorf("network version out of range: %d", netVersion)
 		}
 	}
 

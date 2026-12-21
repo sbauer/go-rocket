@@ -389,12 +389,6 @@ func matchTeams(data MatchData) []Team {
 			teams[*data.WinningTeam].IsWinner = true
 			teams[*data.WinningTeam].WinnerDerived = data.WinningTeamDerived
 		}
-	} else if data.Team0Score != nil && data.Team1Score != nil {
-		if *data.Team0Score > *data.Team1Score {
-			teams[0].IsWinner = true
-		} else if *data.Team1Score > *data.Team0Score {
-			teams[1].IsWinner = true
-		}
 	}
 	return teams
 }

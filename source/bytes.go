@@ -1,7 +1,6 @@
 package source
 
 import (
-	"bufio"
 	"bytes"
 	"errors"
 	"io"
@@ -9,7 +8,7 @@ import (
 
 // ByteSource is used when you have a slice of bytes that need parsing.
 type ByteSource struct {
-	reader *bufio.Reader
+	reader *bytes.Reader
 	error  error
 }
 
@@ -18,6 +17,9 @@ func (byteSource *ByteSource) Error() error {
 }
 
 func (byteSource *ByteSource) Reader() io.Reader {
+	if byteSource.reader == nil {
+		return nil
+	}
 	return byteSource.reader
 }
 
@@ -28,7 +30,7 @@ func FromBytes(data []byte) Source {
 	if data == nil {
 		source.error = errors.New("nil bytes found")
 	} else {
-		source.reader = bufio.NewReader(bytes.NewReader(data))
+		source.reader = bytes.NewReader(data)
 	}
 
 	return source
