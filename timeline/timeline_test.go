@@ -848,6 +848,13 @@ func TestBuildCarriedBallMovesWithCar(t *testing.T) {
 			}, []int{200, 200, 400, 650, 850}, [][3]int{{car, 1, 1}, {car, 2, 2}},
 		},
 		{
+			"held until the end", []frame{
+				{0, actors{at(ball, 200, 0), at(car, 0, 2200)}},
+				{0.2, actors{attach(component), at(car, 200, 2200)}},
+				{0.3, actors{at(car, 400, 2200)}},
+			}, []int{200, 200, 400}, [][3]int{{car, 1, 1}, {car, 2, 2}},
+		},
+		{
 			// The first car needed longer than recorded for its second sample, so
 			// that comes after the first sample of the second car.
 			"handed to another car", []frame{
@@ -878,6 +885,16 @@ func TestBuildCarriedBallMovesWithCar(t *testing.T) {
 				{0.9, actors{at(car, 600, 1000)}},
 				{1, actors{at(car, 700, 1000)}},
 			}, []int{650, 500, 600, 700}, [][3]int{{car, 1, 2}, {car, 2, 3}},
+		},
+		{
+			// The car's last sample is from before the pickup, but its corrected
+			// time is after it.
+			"taken just after the last sample", []frame{
+				{0, actors{at(ball, 650, 0), at(car, 0, 2000)}},
+				{0.1, actors{at(car, 400, 2000)}},
+				{0.12, actors{attach(component)}},
+				{0.4, nil},
+			}, []int{650, 400}, [][3]int{{car, 1, 1}},
 		},
 		{
 			// The car reaches its last carried position after the ball is gone.
