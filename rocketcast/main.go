@@ -2,7 +2,6 @@
 package main
 
 import (
-	"bytes"
 	"errors"
 	"flag"
 	"fmt"
@@ -52,7 +51,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-// convert writes nothing unless the whole page can be created.
+// convert leaves an existing page alone unless the whole new page can be written.
 func convert(input, output, title string) error {
 	if in, err := os.Stat(input); err == nil {
 		if out, err := os.Stat(output); err == nil && os.SameFile(in, out) {
@@ -67,9 +66,59 @@ func convert(input, output, title string) error {
 	if err != nil {
 		return fmt.Errorf("%s: %w", input, err)
 	}
-	var html bytes.Buffer
-	if err := page.Write(&html, title, match); err != nil {
+	return replaceFile(output, func(w io.Writer) error {
+		return page.Write(w, title, match)
+	})
+}
+
+// replaceFile creates a file or replaces its content. If that fails, an
+// existing file keeps its content.
+func replaceFile(name string, write func(io.Writer) error) (err error) {
+	previous, err := os.Stat(name)
+	exists := err == nil
+	if exists {
+		// This fails for directories and for files that must not be changed.
+		file, err := os.OpenFile(name, os.O_WRONLY, 0)
+		if err != nil {
+			return err
+		}
+		if !previous.Mode().IsRegular() {
+			// Devices and pipes, such as /dev/stdout, cannot be replaced.
+			return writeAndClose(file, write)
+		}
+		file.Close()
+		// Replace the page itself, not a link to it.
+		if name, err = filepath.EvalSymlinks(name); err != nil {
+			return err
+		}
+	}
+
+	// Only a file in the same directory is sure to be renamed in one step.
+	temporary := filepath.Join(filepath.Dir(name), fmt.Sprintf(".rocketcast-%d.tmp", os.Getpid()))
+	file, err := os.OpenFile(temporary, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	if err != nil {
 		return err
 	}
-	return os.WriteFile(output, html.Bytes(), 0o644)
+	defer func() {
+		if err != nil {
+			os.Remove(temporary)
+		}
+	}()
+	if err := writeAndClose(file, write); err != nil {
+		return err
+	}
+	if exists {
+		if err := os.Chmod(temporary, previous.Mode().Perm()); err != nil {
+			return err
+		}
+	}
+	return os.Rename(temporary, name)
+}
+
+func writeAndClose(file *os.File, write func(io.Writer) error) error {
+	err := write(file)
+	if closeErr := file.Close(); err == nil {
+		err = closeErr
+	}
+	return err
 }

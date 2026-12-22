@@ -42,4 +42,4 @@ jobs:
       - name: Run go vet
         run: go vet ./...
       - name: Run JavaScript tests
-        run: node --test internal/page/playback.test.js
+        run: node --test internal/page/*.test.js

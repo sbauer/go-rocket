@@ -194,29 +194,20 @@ function createRenderer(canvas, timeline) {
     context.textAlign = 'center';
     context.textBaseline = 'middle';
     const tagHeight = size + 6;
+    const top = tagHeight / 2 + 2;
     const tags = cars.filter((car) => car.player !== null).map((car) => {
       const text = tagText(car.player);
       const tagWidth = text.width + 12;
       const x = Math.max(tagWidth / 2 + 2, Math.min(width - tagWidth / 2 - 2, screenX(car.position[1])));
-      const above = CAR[0] * carScale(car.position[2]) + tagHeight / 2 + 2;
-      return { car, text, x, y: screenY(car.position[0]) - above, width: tagWidth };
+      const y = screenY(car.position[0]);
+      const away = CAR[0] * carScale(car.position[2]) + tagHeight / 2 + 2;
+      return { car, text, x, y: Math.max(top, y - away), below: Math.max(top, y + away), width: tagWidth };
     });
 
-    // Tags closer to the bottom keep their place, and others move up.
     tags.sort((a, b) => b.y - a.y || a.car.player - b.car.player);
-    const placed = [];
-    for (const tag of tags) {
-      let y = tag.y;
-      for (const other of placed) {
-        const apart = Math.abs(other.x - tag.x) >= (other.width + tag.width) / 2 + 2;
-        if (!apart && y > other.target - tagHeight - 2) y = Math.min(y, other.target - tagHeight - 2);
-      }
-      tag.target = y;
-      placed.push(tag);
-      placed.sort((a, b) => b.target - a.target);
-    }
+    placeTags(tags, tagHeight + 2, top);
     const shown = new Set();
-    for (const tag of placed) {
+    for (const tag of tags) {
       const { car, text } = tag;
       const wanted = tag.y - tag.target;
       const shift = tagShifts.get(car.player);
@@ -224,7 +215,7 @@ function createRenderer(canvas, timeline) {
       const next = moved === null || shift === undefined ? wanted : shift + (wanted - shift) * (1 - Math.exp(-moved / 90));
       tagShifts.set(car.player, next);
       shown.add(car.player);
-      const y = Math.max(tagHeight / 2 + 2, tag.y - next);
+      const y = Math.max(top, tag.y - next);
       context.fillStyle = COLORS[`${teamName(car.team)}Tag`];
       context.beginPath();
       context.rect(tag.x - tag.width / 2, y - tagHeight / 2, tag.width, tagHeight);
@@ -241,6 +232,7 @@ function createRenderer(canvas, timeline) {
     const elapsed = state.time - lastTime;
     const moved = lastTime !== null && elapsed >= 0 && elapsed < 500 ? elapsed : null; // Null after a jump.
     lastTime = state.time;
+    if (!canvas.width || !canvas.height) return; // A tiny window has no room for the field.
 
     context.drawImage(pitch, 0, 0, width, height);
     const cars = state.cars.map((car) => ({ ...car, ...carShape(car) }))
@@ -286,6 +278,26 @@ function createRenderer(canvas, timeline) {
   return { render, resize, aspect: view.y / view.x };
 }
 
+// placeTags sets the target height of each tag so that none overlap. Earlier
+// tags keep their place, and later ones move up, or below their car if there is
+// no room above.
+function placeTags(tags, spacing, top) {
+  tags.forEach((tag, i) => {
+    const others = tags.slice(0, i)
+      .filter((other) => Math.abs(other.x - tag.x) < (other.width + tag.width) / 2 + 2)
+      .sort((a, b) => b.target - a.target);
+    tag.target = tag.y;
+    for (const other of others) {
+      if (Math.abs(tag.target - other.target) < spacing) tag.target = other.target - spacing;
+    }
+    if (tag.target >= top) return;
+    tag.target = tag.below;
+    for (const other of others.reverse()) {
+      if (Math.abs(tag.target - other.target) < spacing) tag.target = other.target + spacing;
+    }
+  });
+}
+
 // axes returns the directions of a rotated car in world coordinates.
 function axes([x, y, z, w]) {
   return {
@@ -313,4 +325,4 @@ function hull(points) {
   return [...half(sorted), ...half(sorted.reverse())];
 }
 
-if (typeof module !== 'undefined') module.exports = { axes, hull };
+if (typeof module !== 'undefined') module.exports = { axes, createRenderer, hull };

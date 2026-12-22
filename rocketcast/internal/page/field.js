@@ -30,4 +30,4 @@ function viewSize(timeline) {
   return { x: x * 1.1, y: y * 1.04 };
 }
 
-if (typeof module !== 'undefined') module.exports = { hasStandardField, viewSize };
+if (typeof module !== 'undefined') module.exports = { STANDARD_FIELD, hasStandardField, viewSize };
