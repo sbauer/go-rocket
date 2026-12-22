@@ -490,12 +490,18 @@ func (builder *attributeLookupBuilder) parent(cache *rocket.ClassNetCache) (*roc
 			continue
 		}
 		if parent != nil {
-			return nil, fmt.Errorf("ambiguous parent cache ID %d", cache.ParentID)
+			return nil, sentinelError{
+				sentinel: rocket.ErrUnknownClass,
+				msg:      fmt.Sprintf("ambiguous parent cache ID %d", cache.ParentID),
+			}
 		}
 		parent = candidate
 	}
 	if parent == nil {
-		return nil, fmt.Errorf("missing parent cache ID %d", cache.ParentID)
+		return nil, sentinelError{
+			sentinel: rocket.ErrUnknownClass,
+			msg:      fmt.Sprintf("missing parent cache ID %d", cache.ParentID),
+		}
 	}
 	return parent, nil
 }

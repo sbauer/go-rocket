@@ -45,7 +45,10 @@ func (decoder *networkDecoder) uniqueIDForSystem(bits *attributeBits, system byt
 		id.RemoteID = bits.text()
 	default:
 		if bits.err == nil {
-			bits.err = fmt.Errorf("unsupported unique ID system %d", system)
+			bits.err = sentinelError{
+				sentinel: rocket.ErrUnsupportedAttribute,
+				msg:      fmt.Sprintf("unsupported unique ID system %d", system),
+			}
 		}
 	}
 	id.LocalID = bits.byte()

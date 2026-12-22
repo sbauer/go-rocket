@@ -1007,7 +1007,22 @@ func TestSentinelAndTypedErrors(t *testing.T) {
 		}
 	})
 
-	t.Run("ErrUnknownClass on unknown archetype and spawn trajectory", func(t *testing.T) {
+	t.Run("ErrUnsupportedAttribute on unsupported unique ID system", func(t *testing.T) {
+		writer := &networkTestWriter{}
+		writer.write(34, 8)
+		writer.write(0, 8)
+		decoder := &networkDecoder{
+			reader: newBitReader(writer.data),
+			replay: &rocket.Replay{HeaderInfo: &rocket.ReplayHeader{EngineVersion: 868, LicenseeVersion: 28, NetVersion: 10}},
+		}
+		bits := &attributeBits{reader: decoder.reader}
+		decoder.uniqueID(bits)
+		if !errors.Is(bits.err, rocket.ErrUnsupportedAttribute) {
+			t.Fatalf("got %v, want errors.Is(ErrUnsupportedAttribute)", bits.err)
+		}
+	})
+
+	t.Run("ErrUnknownClass on unknown archetype, spawn trajectory, and unknown NetCache class", func(t *testing.T) {
 		replay := unknownClassAtFrameReplay(1)
 		_, err := DecodeNetwork(replay)
 		if !errors.Is(err, rocket.ErrUnknownClass) {
@@ -1015,6 +1030,21 @@ func TestSentinelAndTypedErrors(t *testing.T) {
 		}
 		if _, _, err := spawnTrajectory("Unknown.Class"); !errors.Is(err, rocket.ErrUnknownClass) {
 			t.Fatalf("got %v, want errors.Is(ErrUnknownClass)", err)
+		}
+		// Class missing from knownClassParents with missing parent cache ID.
+		if _, err := DecodeNetwork(brokenNetCacheReplay()); !errors.Is(err, rocket.ErrUnknownClass) {
+			t.Fatalf("missing parent cache ID: got %v, want errors.Is(ErrUnknownClass)", err)
+		}
+		// Class missing from knownClassParents with ambiguous parent cache ID.
+		ambiguous := networkTestReplay()
+		ambiguous.Objects = append(ambiguous.Objects, "Game.OtherParent", "Game.UnknownChild")
+		ambiguous.NetCache = append(ambiguous.NetCache,
+			&rocket.ClassNetCache{ObjectIndex: int32(len(ambiguous.Objects) - 2), CacheID: 2, ParentID: 0},
+			&rocket.ClassNetCache{ObjectIndex: int32(len(ambiguous.Objects) - 1), CacheID: 9, ParentID: 2},
+		)
+		ambiguous.NetworkData = networkTestData()
+		if _, err := DecodeNetwork(ambiguous); !errors.Is(err, rocket.ErrUnknownClass) {
+			t.Fatalf("ambiguous parent cache ID: got %v, want errors.Is(ErrUnknownClass)", err)
 		}
 	})
 }
