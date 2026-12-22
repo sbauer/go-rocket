@@ -527,6 +527,21 @@ func decodeWindows1252(data []byte) string {
 	return result.String()
 }
 
+func remainingBytes(reader io.Reader) (int, bool) {
+	switch r := reader.(type) {
+	case *bytes.Reader:
+		return r.Len(), true
+	case *bytes.Buffer:
+		return r.Len(), true
+	case *strings.Reader:
+		return r.Len(), true
+	case bitByteReader:
+		return r.Len(), true
+	default:
+		return 0, false
+	}
+}
+
 func read(reader io.Reader, numberOfBytes int64) ([]byte, error) {
 	if numberOfBytes < 0 {
 		return nil, fmt.Errorf("negative byte count: %d", numberOfBytes)
@@ -534,7 +549,7 @@ func read(reader io.Reader, numberOfBytes int64) ([]byte, error) {
 	if numberOfBytes > int64(int(^uint(0)>>1)) {
 		return nil, fmt.Errorf("byte count too large: %d", numberOfBytes)
 	}
-	if remaining, ok := reader.(interface{ Len() int }); ok && int64(remaining.Len()) < numberOfBytes {
+	if remaining, ok := remainingBytes(reader); ok && int64(remaining) < numberOfBytes {
 		return nil, io.ErrUnexpectedEOF
 	}
 

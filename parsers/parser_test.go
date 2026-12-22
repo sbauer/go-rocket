@@ -29,6 +29,18 @@ type freshReaderSource struct {
 func (s *freshReaderSource) Reader() io.Reader { return bytes.NewReader(s.data) }
 func (s *freshReaderSource) Error() error      { return nil }
 
+type twoChunkReader struct {
+	*bytes.Buffer
+	tail io.Reader
+}
+
+func (r *twoChunkReader) Read(p []byte) (int, error) {
+	if r.Buffer.Len() > 0 {
+		return r.Buffer.Read(p)
+	}
+	return r.tail.Read(p)
+}
+
 func TestParseRejectsInvalidSource(t *testing.T) {
 	sourceErr := errors.New("invalid source")
 	tests := []struct {
@@ -912,6 +924,20 @@ func TestParseBytesAndParseReader(t *testing.T) {
 		}
 		if replay.HeaderInfo == nil || replay.HeaderInfo.ClassName != "TAGame.Replay_Soccar_TA" {
 			t.Fatalf("unexpected ParseReader header: %+v", replay.HeaderInfo)
+		}
+	})
+
+	t.Run("ParseReader two-chunk reader with embedded Buffer Len", func(t *testing.T) {
+		stream := &twoChunkReader{
+			Buffer: bytes.NewBuffer(data[:8]),
+			tail:   bytes.NewReader(data[8:]),
+		}
+		replay, err := ParseReader(stream, ParseOptions{DecodeNetwork: true})
+		if err != nil {
+			t.Fatalf("two-chunk reader with embedded bytes.Buffer failed: %v", err)
+		}
+		if replay.HeaderInfo == nil || len(replay.Frames) != 1477 {
+			t.Fatalf("unexpected result: header=%+v frames=%d", replay.HeaderInfo, len(replay.Frames))
 		}
 	})
 
