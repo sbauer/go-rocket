@@ -22,30 +22,33 @@ func (decoder *networkDecoder) optionalUniqueID(bits *attributeBits) *rocket.Uni
 func (decoder *networkDecoder) uniqueIDForSystem(bits *attributeBits, system byte) rocket.UniqueID {
 	id := rocket.UniqueID{SystemID: system}
 	switch system {
-	case 0:
+	case rocket.UniqueIDSystemSplitScreen:
 		id.RemoteID = uint32(bits.uint(24))
-	case 1, 4, 5:
+	case rocket.UniqueIDSystemSteam, rocket.UniqueIDSystemXbox, rocket.UniqueIDSystemQQ:
 		id.RemoteID = bits.uint(64)
-	case 2:
+	case rocket.UniqueIDSystemPlayStation:
 		name := bits.fixedText(16)
 		unknownLength := 8
 		if decoder.replay.HeaderInfo.NetVersion >= 1 {
 			unknownLength = 16
 		}
 		id.RemoteID = rocket.PlayStationID{Name: name, Unknown: bits.bytes(unknownLength), OnlineID: bits.uint(64)}
-	case 6:
+	case rocket.UniqueIDSystemSwitch:
 		id.RemoteID = rocket.SwitchID{OnlineID: bits.uint(64), Unknown: bits.bytes(24)}
-	case 7:
+	case rocket.UniqueIDSystemPsyNet:
 		psynet := rocket.PsyNetID{OnlineID: bits.uint(64)}
 		if decoder.replay.HeaderInfo.NetVersion < 10 {
 			psynet.Unknown = bits.bytes(24)
 		}
 		id.RemoteID = psynet
-	case 11:
+	case rocket.UniqueIDSystemEpic:
 		id.RemoteID = bits.text()
 	default:
 		if bits.err == nil {
-			bits.err = fmt.Errorf("unsupported unique ID system %d", system)
+			bits.err = sentinelError{
+				sentinel: rocket.ErrUnsupportedAttribute,
+				msg:      fmt.Sprintf("unsupported unique ID system %d", system),
+			}
 		}
 	}
 	id.LocalID = bits.byte()

@@ -490,12 +490,18 @@ func (builder *attributeLookupBuilder) parent(cache *rocket.ClassNetCache) (*roc
 			continue
 		}
 		if parent != nil {
-			return nil, fmt.Errorf("ambiguous parent cache ID %d", cache.ParentID)
+			return nil, sentinelError{
+				sentinel: rocket.ErrUnknownClass,
+				msg:      fmt.Sprintf("ambiguous parent cache ID %d", cache.ParentID),
+			}
 		}
 		parent = candidate
 	}
 	if parent == nil {
-		return nil, fmt.Errorf("missing parent cache ID %d", cache.ParentID)
+		return nil, sentinelError{
+			sentinel: rocket.ErrUnknownClass,
+			msg:      fmt.Sprintf("missing parent cache ID %d", cache.ParentID),
+		}
 	}
 	return parent, nil
 }
@@ -531,10 +537,16 @@ func (lookup *attributeLookup) forObject(index int32) (*classAttributes, error) 
 			return lookup.forClass(classes[0])
 		}
 		if len(classes) > 1 {
-			return nil, fmt.Errorf("object %d %q has ambiguous class %q", index, name, candidate)
+			return nil, sentinelError{
+				sentinel: rocket.ErrUnknownClass,
+				msg:      fmt.Sprintf("object %d %q has ambiguous class %q", index, name, candidate),
+			}
 		}
 	}
-	return nil, fmt.Errorf("object %d %q has no known class", index, name)
+	return nil, sentinelError{
+		sentinel: rocket.ErrUnknownClass,
+		msg:      fmt.Sprintf("object %d %q has no known class", index, name),
+	}
 }
 
 func (lookup *attributeLookup) forClass(name string) (*classAttributes, error) {
@@ -554,7 +566,10 @@ func (lookup *attributeLookup) forClass(name string) (*classAttributes, error) {
 			}
 		}
 	}
-	return nil, fmt.Errorf("class %q has no network cache", name)
+	return nil, sentinelError{
+		sentinel: rocket.ErrUnknownClass,
+		msg:      fmt.Sprintf("class %q has no network cache", name),
+	}
 }
 
 func isDecimal(value string) bool {
