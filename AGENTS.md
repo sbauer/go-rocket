@@ -30,7 +30,6 @@ Repository-specific guidelines for working on `go-rocket`.
 ## Pull Request & Merge Workflow
 
 - Open pull requests against `main` from focused topic branches and link the relevant issue (`Fixes #<n>`).
-- **Screenshots for UX/output changes:** Include screenshots in the PR description body whenever a change affects the visual output or user experience of a tool.
 - **Auto-merge after two clean reviews:** Applies **only** to non-draft PRs opened by the repository owner (`sbauer`) from a branch in this repository (never fork PRs or PRs from external authors, which require explicit maintainer approval). You may automatically squash-merge once **all** of the following are true for a captured `<verified-sha>`:
   1. All CI checks (`Go 1.14`, `Go stable`) are green on `<verified-sha>`.
   2. There are zero unresolved review threads.
