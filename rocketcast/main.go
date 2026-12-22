@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -16,10 +17,11 @@ import (
 )
 
 func main() {
-	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+	os.Exit(run(os.Args[1:], os.Stderr))
 }
 
-func run(args []string, stdout, stderr io.Writer) int {
+// run writes all messages to stderr, because the page can go to stdout.
+func run(args []string, stderr io.Writer) int {
 	flags := flag.NewFlagSet("rocketcast", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	output := flags.String("o", "", "write the page to `file` (default: the replay's name with .html, in the current directory)")
@@ -47,7 +49,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "rocketcast:", err)
 		return 1
 	}
-	fmt.Fprintln(stdout, "Wrote", *output)
+	fmt.Fprintln(stderr, "Wrote", *output)
 	return 0
 }
 
@@ -75,7 +77,21 @@ func convert(input, output, title string) error {
 // existing file keeps its content.
 func replaceFile(name string, write func(io.Writer) error) (err error) {
 	previous, err := os.Stat(name)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
 	exists := err == nil
+	if target, err := os.Readlink(name); err == nil && !exists {
+		// Create the page that the link points to.
+		if !filepath.IsAbs(target) {
+			directory, err := filepath.EvalSymlinks(filepath.Dir(name))
+			if err != nil {
+				return err
+			}
+			target = filepath.Join(directory, target)
+		}
+		return replaceFile(target, write)
+	}
 	if exists {
 		// This fails for directories and for files that must not be changed.
 		file, err := os.OpenFile(name, os.O_WRONLY, 0)

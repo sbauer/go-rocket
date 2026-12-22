@@ -5,11 +5,40 @@ import (
 	"errors"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
 )
+
+// TestMain can run the command itself, so that tests can start it as a process.
+func TestMain(m *testing.M) {
+	if os.Getenv("ROCKETCAST_TEST_COMMAND") != "" {
+		main()
+	}
+	os.Exit(m.Run())
+}
+
+func TestPipedPage(t *testing.T) {
+	if _, err := os.Stat("/dev/stdout"); err != nil {
+		t.Skip(err)
+	}
+	command := exec.Command(os.Args[0], "-o", "/dev/stdout", "../samples/first.replay")
+	command.Env = append(os.Environ(), "ROCKETCAST_TEST_COMMAND=1")
+	var stdout, stderr bytes.Buffer
+	command.Stdout, command.Stderr = &stdout, &stderr
+	if err := command.Run(); err != nil {
+		t.Fatalf("%v: %s", err, &stderr)
+	}
+	page := strings.TrimSpace(stdout.String())
+	if !strings.HasPrefix(page, "<!DOCTYPE html>") || !strings.HasSuffix(page, "</html>") {
+		t.Errorf("got more than the page: %.40q ... %q", page, page[strings.LastIndex(page, "\n")+1:])
+	}
+	if want := "Wrote /dev/stdout\n"; stderr.String() != want {
+		t.Errorf("got message %q, want %q", &stderr, want)
+	}
+}
 
 func TestRun(t *testing.T) {
 	samples, err := filepath.Abs("../samples")
@@ -28,8 +57,8 @@ func TestRun(t *testing.T) {
 		output string // The only new file, if any.
 		stderr string
 	}{
-		{name: "default name", args: []string{first}, output: "first.html"},
-		{name: "chosen name", args: []string{"-o", "match.html", first}, output: "match.html"},
+		{name: "default name", args: []string{first}, output: "first.html", stderr: "Wrote first.html\n"},
+		{name: "chosen name", args: []string{"-o", "match.html", first}, output: "match.html", stderr: "Wrote match.html\n"},
 		{name: "no arguments", code: 2, stderr: "Usage: rocketcast"},
 		{name: "two replays", args: []string{first, first}, code: 2, stderr: "Usage: rocketcast"},
 		{name: "help", args: []string{"-h"}, stderr: "Usage: rocketcast"},
@@ -57,11 +86,11 @@ func TestRun(t *testing.T) {
 			}
 			defer os.Chdir(previous)
 
-			var stdout, stderr bytes.Buffer
-			if code := run(tt.args, &stdout, &stderr); code != tt.code {
+			var stderr bytes.Buffer
+			if code := run(tt.args, &stderr); code != tt.code {
 				t.Errorf("got exit code %d, want %d: %s", code, tt.code, &stderr)
 			}
-			if !strings.Contains(stderr.String(), tt.stderr) || tt.stderr == "" && stderr.Len() > 0 {
+			if !strings.Contains(stderr.String(), tt.stderr) {
 				t.Errorf("got error %q, want %q", &stderr, tt.stderr)
 			}
 			var created []string
@@ -76,9 +105,6 @@ func TestRun(t *testing.T) {
 			}
 			if got := strings.Join(created, " "); got != tt.output {
 				t.Errorf("created %q, want %q", got, tt.output)
-			}
-			if tt.output != "" && !strings.Contains(stdout.String(), tt.output) {
-				t.Errorf("got output %q, want the name of the page", &stdout)
 			}
 			if content, err := os.ReadFile("copy.replay"); err != nil || !bytes.Equal(content, replay) {
 				t.Error("the replay changed")
@@ -101,6 +127,8 @@ func TestReplaceFile(t *testing.T) {
 		{name: "new page fails", err: full},
 		{name: "existing page", previous: "old page", mode: 0o600, want: "new page"},
 		{name: "existing page fails", previous: "old page", mode: 0o644, err: full, want: "old page"},
+		{name: "link to a missing page", link: true, want: "new page"},
+		{name: "link to a missing page fails", link: true, err: full},
 		{name: "link", previous: "old page", mode: 0o644, link: true, want: "new page"},
 		{name: "link fails", previous: "old page", mode: 0o644, link: true, err: full, want: "old page"},
 	} {
@@ -114,8 +142,19 @@ func TestReplaceFile(t *testing.T) {
 				}
 			}
 			if tt.link {
-				output = filepath.Join(t.TempDir(), "link.html")
-				if err := os.Symlink(name, output); err != nil {
+				links := t.TempDir()
+				output = filepath.Join(links, "link.html")
+				target, err := filepath.EvalSymlinks(directory)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if links, err = filepath.EvalSymlinks(links); err != nil {
+					t.Fatal(err)
+				}
+				if target, err = filepath.Rel(links, target); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(filepath.Join(target, "match.html"), output); err != nil {
 					t.Skip(err)
 				}
 			}
