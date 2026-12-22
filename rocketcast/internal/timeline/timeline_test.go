@@ -731,6 +731,8 @@ func TestScanCarries(t *testing.T) {
 		{"component removed", []update{{2, component, rugby, true}}, component, []span{{2, 5, car}}},
 		{"car removed", []update{{2, component, rugby, true}}, car, []span{{2, 5, car}}},
 		{"unknown ball", []update{{2, component, football, rocket.ActiveActor{Active: true, ActorID: 99}}}, 0, nil},
+		{"not a ball", []update{{2, component, football, rocket.ActiveActor{Active: true, ActorID: other}}}, 0, nil},
+		{"attached and released in a frame", []update{{2, component, rugby, true}, {2, component, rugby, false}}, 0, nil},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			s := newScan(&rocket.Replay{Objects: []string{"Ball", "Car", "Car", "Pickup", "Pickup"}})
@@ -763,6 +765,33 @@ func TestScanCarries(t *testing.T) {
 				t.Fatalf("got %v, want %v", got, tt.want)
 			}
 		})
+	}
+}
+
+func TestScanCarriesInAnySpawnOrder(t *testing.T) {
+	const ball, car, component, football, rugby, vehicle = 0, 1, 2, 3, 4, 5
+	objects := []string{
+		"Ball", "Car", "Pickup", "TAGame.SpecialPickup_Football_TA:WeldedBall", "TAGame.SpecialPickup_Rugby_TA:bBallWelded",
+		"TAGame.CarComponent_TA:Vehicle",
+	}
+	for _, weld := range []rocket.AttributeUpdate{
+		{ObjectIndex: football, Value: rocket.ActiveActor{Active: true, ActorID: ball}}, {ObjectIndex: rugby, Value: true},
+	} {
+		actors := []rocket.ActorReplication{
+			{ActorID: ball, Spawn: &rocket.SpawnedActor{ObjectIndex: ball, Kind: rocket.TrajectoryKindBall}},
+			{ActorID: car, Spawn: &rocket.SpawnedActor{ObjectIndex: car, Kind: rocket.TrajectoryKindCar}},
+			{ActorID: component, Spawn: &rocket.SpawnedActor{ObjectIndex: component}, Attributes: []rocket.AttributeUpdate{
+				weld, {ObjectIndex: vehicle, Value: rocket.ActiveActor{Active: true, ActorID: car}},
+			}},
+		}
+		for _, order := range [][3]int{{0, 1, 2}, {0, 2, 1}, {1, 0, 2}, {1, 2, 0}, {2, 0, 1}, {2, 1, 0}} {
+			first := rocket.NetworkFrame{Actors: []rocket.ActorReplication{actors[order[0]], actors[order[1]], actors[order[2]]}}
+			s := scanFrames(&rocket.Replay{Objects: objects, Frames: []rocket.NetworkFrame{first, {}, {}}})
+			want := []carry{{0, 2, s.live[car]}}
+			if got := s.carries[s.live[ball]]; !reflect.DeepEqual(got, want) {
+				t.Errorf("%s in order %v: got %v, want %v", objects[weld.ObjectIndex], order, got, want)
+			}
+		}
 	}
 }
 

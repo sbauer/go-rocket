@@ -34,7 +34,10 @@ type actor struct {
 	car, driver  *actor // Whom scan.boost last reported the component for.
 }
 
-const noActor = -1
+const (
+	noActor  = -1
+	onlyBall = -2 // The ball on the field, if there is exactly one.
+)
 
 type trajectoryKey struct {
 	id       int32
@@ -73,6 +76,11 @@ type (
 		start, end int // The first and last frame.
 		car        *actor
 	}
+	// attachment is a change of the ball that a component holds.
+	attachment struct {
+		component *actor
+		ball      int32 // An actor, noActor, or onlyBall.
+	}
 )
 
 // scan holds everything read from a replay's frames, by frame number.
@@ -96,6 +104,7 @@ type scan struct {
 	demos     []demolition
 	carries   map[*actor][]carry // By ball.
 
+	attachments  []attachment      // Of the current frame.
 	carrying     map[*actor]*actor // The balls that components hold.
 	changedBoost []*actor
 	activeBoost  []*actor          // Components of visible cars that are in scan.boost.
@@ -268,23 +277,22 @@ func (s *scan) reportBoost(frame int) {
 	s.changedBoost = waiting
 }
 
-// carryBall records that a component attached a ball to its car, or let go of it
-// if ball is nil.
-func (s *scan) carryBall(component, ball *actor) {
-	delete(s.carrying, component)
-	if ball == nil {
-		return
+// attach records that a component attached a ball to its car or let go of it.
+func (s *scan) attach(component *actor, ball int32, attached bool) {
+	if !attached {
+		ball = noActor
 	}
-	for other, held := range s.carrying {
-		if held == ball {
-			delete(s.carrying, other)
-		}
-	}
-	s.carrying[component] = ball
+	s.attachments = append(s.attachments, attachment{component, ball})
 }
 
-// onlyBall returns the visible ball, or nil if there is none or more than one.
-func (s *scan) onlyBall() *actor {
+// ball returns the visible ball with an ID, or nil if there is none.
+func (s *scan) ball(id int32) *actor {
+	if id != onlyBall {
+		if ball := s.live[id]; ball != nil && ball.spawn.Kind == rocket.TrajectoryKindBall && !ball.hidden {
+			return ball
+		}
+		return nil
+	}
 	var only *actor
 	for _, ball := range s.live {
 		if ball.spawn.Kind != rocket.TrajectoryKindBall || ball.hidden {
@@ -298,9 +306,23 @@ func (s *scan) onlyBall() *actor {
 	return only
 }
 
-// reportCarries runs after each frame, because a component's car can arrive
-// after the ball.
+// reportCarries runs after each frame, because balls and cars can arrive later
+// in a frame than the components that link to them.
 func (s *scan) reportCarries(frame int) {
+	for _, change := range s.attachments {
+		delete(s.carrying, change.component)
+		ball := s.ball(change.ball)
+		if ball == nil {
+			continue
+		}
+		for other, held := range s.carrying {
+			if held == ball {
+				delete(s.carrying, other)
+			}
+		}
+		s.carrying[change.component] = ball
+	}
+	s.attachments = s.attachments[:0]
 	for component, ball := range s.carrying {
 		if component.removed || ball.hidden {
 			delete(s.carrying, component)
@@ -474,19 +496,11 @@ func (s *scan) update(frame int, id int32, current *actor, attribute string, val
 
 	case "TAGame.SpecialPickup_Football_TA:WeldedBall":
 		if target, ok := value.(rocket.ActiveActor); ok {
-			var ball *actor
-			if target.Active {
-				ball = s.live[target.ActorID]
-			}
-			s.carryBall(current, ball)
+			s.attach(current, target.ActorID, target.Active)
 		}
 	case "TAGame.SpecialPickup_Rugby_TA:bBallWelded":
 		if welded, ok := value.(bool); ok {
-			var ball *actor
-			if welded {
-				ball = s.onlyBall()
-			}
-			s.carryBall(current, ball)
+			s.attach(current, onlyBall, welded)
 		}
 
 	case "TAGame.Ball_TA:ReplicatedExplosionData", "TAGame.Ball_TA:ReplicatedExplosionDataExtended":
