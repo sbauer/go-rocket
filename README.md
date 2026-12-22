@@ -111,7 +111,10 @@ to skip checks, or `CRCValidationOnParseError` to check a section only if parsin
 
 ## Tests
 
-Run `go test ./...` to run the test suite, which includes the replays in `samples/`.
-Sources and coverage for the additional fixtures are documented in
-[`samples/boxcars/README.md`](samples/boxcars/README.md). With Go 1.18 or newer,
+Run `go test ./...` to run the test suite offline, which includes the replays in
+`samples/`. Sources and coverage for the additional fixtures are documented in
+[`samples/boxcars/README.md`](samples/boxcars/README.md). To also decode and
+verify frame counts against a local checkout of the full Boxcars replay corpus
+(`assets/replays/good/` and `tests/snapshots/`), set `BOXCARS_CORPUS_DIR=/path/to/boxcars`
+and run `go test ./parsers -run '^TestBoxcarsCorpus$'`. With Go 1.18 or newer,
 the parser fuzz target can be run with `go test ./parsers -fuzz FuzzParseReplay`.
