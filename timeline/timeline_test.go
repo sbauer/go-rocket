@@ -75,7 +75,7 @@ func TestBuildFixtures(t *testing.T) {
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			replay, err := parsers.ParseFile("../../../samples/"+tt.name+".replay", parsers.ParseOptions{DecodeNetwork: true})
+			replay, err := parsers.ParseFile("../samples/"+tt.name+".replay", parsers.ParseOptions{DecodeNetwork: true})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -694,6 +694,142 @@ func TestScanBoostPickups(t *testing.T) {
 	}
 }
 
+func TestScanCarries(t *testing.T) {
+	const football, rugby = "TAGame.SpecialPickup_Football_TA:WeldedBall", "TAGame.SpecialPickup_Rugby_TA:bBallWelded"
+	const vehicle = "TAGame.CarComponent_TA:Vehicle"
+	const ball, car, other, component, second = 0, 1, 2, 3, 4
+	type update struct {
+		frame     int
+		id        int32
+		attribute string
+		value     interface{}
+	}
+	type span struct {
+		start, end int
+		car        int32
+	}
+	held, none := rocket.ActiveActor{Active: true, ActorID: ball}, rocket.ActiveActor{ActorID: -1}
+	demolished := rocket.DemolitionExtended{SelfDemolish: true}
+	for _, tt := range []struct {
+		name    string
+		updates []update
+		removed int32 // Removed in frame 6, unless it is the ball.
+		want    []span
+	}{
+		{"football", []update{{2, component, football, held}, {5, component, football, none}}, 0, []span{{2, 4, car}}},
+		{"rugby", []update{{2, component, rugby, true}, {5, component, rugby, false}}, 0, []span{{2, 4, car}}},
+		{"twice", []update{
+			{1, component, rugby, true}, {3, component, rugby, false}, {5, component, rugby, true}, {7, component, rugby, false},
+		}, 0, []span{{1, 2, car}, {5, 6, car}}},
+		{"repeated at a keyframe", []update{{2, component, rugby, true}, {5, component, rugby, true}}, 0, []span{{2, 9, car}}},
+		{"car arrives later", []update{
+			{0, component, vehicle, none}, {2, component, football, held}, {4, component, vehicle, rocket.ActiveActor{Active: true, ActorID: car}},
+		}, 0, []span{{4, 9, car}}},
+		{"taken by another car", []update{{2, component, football, held}, {5, second, football, held}}, 0, []span{{2, 4, car}, {5, 9, other}}},
+		{"car demolished", []update{{2, component, rugby, true}, {5, car, "TAGame.Car_TA:ReplicatedDemolishExtended", demolished}}, 0, []span{{2, 4, car}}},
+		{"ball explodes", []update{{2, component, rugby, true}, {5, ball, "TAGame.Ball_TA:ReplicatedExplosionData", nil}}, 0, []span{{2, 4, car}}},
+		{"component removed", []update{{2, component, rugby, true}}, component, []span{{2, 5, car}}},
+		{"car removed", []update{{2, component, rugby, true}}, car, []span{{2, 5, car}}},
+		{"unknown ball", []update{{2, component, football, rocket.ActiveActor{Active: true, ActorID: 99}}}, 0, nil},
+		{"not a ball", []update{{2, component, football, rocket.ActiveActor{Active: true, ActorID: other}}}, 0, nil},
+		{"attached and released in a frame", []update{{2, component, rugby, true}, {2, component, rugby, false}}, 0, nil},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			s := newScan(&rocket.Replay{Objects: []string{"Ball", "Car", "Car", "Pickup", "Pickup"}})
+			for id := int32(ball); id <= second; id++ {
+				s.spawn(0, 9, id, &rocket.SpawnedActor{ObjectIndex: id})
+			}
+			carried := s.live[ball]
+			carried.spawn.Kind = rocket.TrajectoryKindBall
+			cars := map[*actor]int32{s.live[car]: car, s.live[other]: other}
+			for current := range cars {
+				current.spawn.Kind = rocket.TrajectoryKindCar
+			}
+			s.live[component].vehicle, s.live[second].vehicle = car, other
+			for frame := 0; frame < 10; frame++ {
+				for _, u := range tt.updates {
+					if u.frame == frame {
+						s.update(frame, u.id, s.live[u.id], u.attribute, u.value)
+					}
+				}
+				if frame == 6 && tt.removed != ball {
+					s.remove(frame, tt.removed)
+				}
+				s.reportCarries(frame)
+			}
+			var got []span
+			for _, c := range s.carries[carried] {
+				got = append(got, span{c.start, c.end, cars[c.car]})
+			}
+			if !reflect.DeepEqual(got, tt.want) {
+				t.Fatalf("got %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestScanCarriesByActorOrder(t *testing.T) {
+	const ball, car, component, football, rugby, vehicle = 0, 1, 2, 3, 4, 5
+	objects := []string{
+		"Ball", "Car", "Pickup", "TAGame.SpecialPickup_Football_TA:WeldedBall", "TAGame.SpecialPickup_Rugby_TA:bBallWelded",
+		"TAGame.CarComponent_TA:Vehicle",
+	}
+	for _, weld := range []rocket.AttributeUpdate{
+		{ObjectIndex: football, Value: rocket.ActiveActor{Active: true, ActorID: ball}}, {ObjectIndex: rugby, Value: true},
+	} {
+		actors := []rocket.ActorReplication{
+			{ActorID: ball, Spawn: &rocket.SpawnedActor{ObjectIndex: ball, Kind: rocket.TrajectoryKindBall}},
+			{ActorID: car, Spawn: &rocket.SpawnedActor{ObjectIndex: car, Kind: rocket.TrajectoryKindCar}},
+			{ActorID: component, Spawn: &rocket.SpawnedActor{ObjectIndex: component}, Attributes: []rocket.AttributeUpdate{
+				weld, {ObjectIndex: vehicle, Value: rocket.ActiveActor{Active: true, ActorID: car}},
+			}},
+		}
+		for _, order := range [][3]int{{0, 1, 2}, {0, 2, 1}, {1, 0, 2}, {1, 2, 0}, {2, 0, 1}, {2, 1, 0}} {
+			first := rocket.NetworkFrame{Actors: []rocket.ActorReplication{actors[order[0]], actors[order[1]], actors[order[2]]}}
+			s := scanFrames(&rocket.Replay{Objects: objects, Frames: []rocket.NetworkFrame{first, {}, {}}})
+			want := []carry{{0, 2, s.live[car]}}
+			if got := s.carries[s.live[ball]]; !reflect.DeepEqual(got, want) {
+				t.Errorf("%s in order %v: got %v, want %v", objects[weld.ObjectIndex], order, got, want)
+			}
+		}
+
+		// A new ball with the same ID is not attached.
+		welded := actors[component]
+		start := []rocket.ActorReplication{actors[ball], actors[car], {ActorID: component, Spawn: welded.Spawn}}
+		replaced := []rocket.ActorReplication{
+			{ActorID: component, Attributes: welded.Attributes}, {ActorID: ball, Deleted: true}, actors[ball],
+		}
+		s := scanFrames(&rocket.Replay{Objects: objects, Frames: []rocket.NetworkFrame{{Actors: start}, {Actors: replaced}, {}}})
+		if len(s.tracked) != 3 || len(s.carries) != 0 {
+			t.Errorf("%s of a replaced ball: got %d cars and balls with carries %v", objects[weld.ObjectIndex], len(s.tracked), s.carries)
+		}
+	}
+}
+
+func TestAddCarries(t *testing.T) {
+	samples := func(x float32, frames ...int) []rocket.PositionSample {
+		var list []rocket.PositionSample
+		for _, frame := range frames {
+			list = append(list, rocket.PositionSample{Frame: frame, Position: rocket.Vector3f{X: x}})
+		}
+		return list
+	}
+	first, second := &actor{}, &actor{}
+	movements := map[*actor][]rocket.PositionSample{first: samples(1, 0, 2, 4, 6, 8), second: samples(2, 1, 5, 7, 9, 11)}
+	ball := samples(0, 0, 1, 4, 10)
+	got := addCarries(ball, []carry{{2, 5, first}, {7, 9, second}}, movements)
+	var order []string
+	for _, sample := range got {
+		order = append(order, fmt.Sprintf("%d:%v", sample.Frame, sample.Position.X))
+	}
+	if want := []string{"0:0", "1:0", "2:1", "4:0", "7:2", "9:2", "10:0"}; !reflect.DeepEqual(order, want) {
+		t.Errorf("got samples %v, want %v", order, want)
+	}
+	if !reflect.DeepEqual(ball, samples(0, 0, 1, 4, 10)) {
+		t.Error("the samples of the replay changed")
+	}
+}
+
 func TestBuildBoostRounding(t *testing.T) {
 	player := &actor{}
 	players := newRoster(&Timeline{})
@@ -711,7 +847,7 @@ func TestBuildBoostRounding(t *testing.T) {
 func TestBuildBoostReplays(t *testing.T) {
 	timelines := make(map[string]*Timeline)
 	for _, name := range []string{"boxcars/ClearedHonorDuel", "boxcars/d52eb", "second", "third"} {
-		replay, err := parsers.ParseFile("../../../samples/"+name+".replay", parsers.ParseOptions{DecodeNetwork: true})
+		replay, err := parsers.ParseFile("../samples/"+name+".replay", parsers.ParseOptions{DecodeNetwork: true})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -813,14 +949,14 @@ func TestScanDemolish(t *testing.T) {
 }
 
 func TestBuildRejectsReplaysWithoutMovement(t *testing.T) {
-	replay, err := parsers.ParseFile("../../../samples/first.replay", parsers.ParseOptions{})
+	replay, err := parsers.ParseFile("../samples/first.replay", parsers.ParseOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := Build(replay); !errors.Is(err, rocket.ErrNetworkNotDecoded) {
 		t.Errorf("undecoded replay: got %v", err)
 	}
-	replay, err = parsers.ParseFile("../../../samples/boxcars/no-frames.replay", parsers.ParseOptions{DecodeNetwork: true})
+	replay, err = parsers.ParseFile("../samples/boxcars/no-frames.replay", parsers.ParseOptions{DecodeNetwork: true})
 	if err != nil {
 		t.Fatal(err)
 	}
