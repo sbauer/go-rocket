@@ -77,36 +77,32 @@ func convert(input, output, title string) error {
 // existing file keeps its content.
 func replaceFile(name string, write func(io.Writer) error) (err error) {
 	previous, err := os.Stat(name)
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return err
-	}
 	exists := err == nil
-	if target, err := os.Readlink(name); err == nil && !exists {
-		// Create the page that the link points to.
-		if !filepath.IsAbs(target) {
-			directory, err := filepath.EvalSymlinks(filepath.Dir(name))
-			if err != nil {
-				return err
-			}
-			target = filepath.Join(directory, target)
-		}
-		return replaceFile(target, write)
-	}
 	if exists {
 		// This fails for directories and for files that must not be changed.
 		file, err := os.OpenFile(name, os.O_WRONLY, 0)
 		if err != nil {
 			return err
 		}
-		if !previous.Mode().IsRegular() {
-			// Devices and pipes, such as /dev/stdout, cannot be replaced.
+		opened, err := file.Stat()
+		if err != nil {
+			file.Close()
+			return err
+		}
+		if stdout, err := os.Stdout.Stat(); err == nil && os.SameFile(opened, stdout) {
+			file.Close()
+			return write(os.Stdout)
+		}
+		// Devices and pipes cannot be replaced, and neither can names such as
+		// /dev/fd/3, which open another file.
+		if !previous.Mode().IsRegular() || !os.SameFile(previous, opened) {
 			return writeAndClose(file, write)
 		}
 		file.Close()
-		// Replace the page itself, not a link to it.
-		if name, err = filepath.EvalSymlinks(name); err != nil {
-			return err
-		}
+	}
+	// Replace the page itself, not a link to it.
+	if name, err = followLinks(name); err != nil {
+		return err
 	}
 
 	// Only a file in the same directory is sure to be renamed in one step.
@@ -129,6 +125,34 @@ func replaceFile(name string, write func(io.Writer) error) (err error) {
 		}
 	}
 	return os.Rename(temporary, name)
+}
+
+// followLinks returns the path of the file that a name leads to, which does not
+// have to exist. Directories are resolved before the ".." after them, because
+// the parent of a linked directory is not where the link is.
+func followLinks(name string) (string, error) {
+	for {
+		resolved, err := filepath.EvalSymlinks(name)
+		if !errors.Is(err, fs.ErrNotExist) {
+			return resolved, err
+		}
+		directory, file := filepath.Split(name)
+		if directory == "" {
+			directory = "."
+		}
+		if directory, err = filepath.EvalSymlinks(directory); err != nil {
+			return "", err
+		}
+		name = filepath.Join(directory, file)
+		target, err := os.Readlink(name)
+		if err != nil {
+			return name, nil // Nothing has this name yet.
+		}
+		if !filepath.IsAbs(target) {
+			target = directory + string(filepath.Separator) + target
+		}
+		name = target
+	}
 }
 
 func writeAndClose(file *os.File, write func(io.Writer) error) error {

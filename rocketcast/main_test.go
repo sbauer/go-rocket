@@ -20,23 +20,98 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
-func TestPipedPage(t *testing.T) {
+func TestPageOnStdout(t *testing.T) {
 	if _, err := os.Stat("/dev/stdout"); err != nil {
 		t.Skip(err)
 	}
-	command := exec.Command(os.Args[0], "-o", "/dev/stdout", "../samples/first.replay")
-	command.Env = append(os.Environ(), "ROCKETCAST_TEST_COMMAND=1")
-	var stdout, stderr bytes.Buffer
-	command.Stdout, command.Stderr = &stdout, &stderr
-	if err := command.Run(); err != nil {
-		t.Fatalf("%v: %s", err, &stderr)
+	for _, kind := range []string{"pipe", "file"} {
+		t.Run(kind, func(t *testing.T) {
+			command := exec.Command(os.Args[0], "-o", "/dev/stdout", "../samples/first.replay")
+			command.Env = append(os.Environ(), "ROCKETCAST_TEST_COMMAND=1")
+			var stdout, stderr bytes.Buffer
+			command.Stdout, command.Stderr = &stdout, &stderr
+			name := filepath.Join(t.TempDir(), "match.html")
+			if kind == "file" {
+				file, err := os.Create(name)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer file.Close()
+				command.Stdout = file
+			}
+			if err := command.Run(); err != nil {
+				t.Fatalf("%v: %s", err, &stderr)
+			}
+			content := stdout.Bytes()
+			if kind == "file" {
+				var err error
+				if content, err = os.ReadFile(name); err != nil {
+					t.Fatal(err)
+				}
+			}
+			page := strings.TrimSpace(string(content))
+			if !strings.HasPrefix(page, "<!DOCTYPE html>") || !strings.HasSuffix(page, "</html>") {
+				t.Errorf("got more or less than the page: %.40q ... %q", page, page[strings.LastIndex(page, "\n")+1:])
+			}
+			if want := "Wrote /dev/stdout\n"; stderr.String() != want {
+				t.Errorf("got message %q, want %q", &stderr, want)
+			}
+		})
 	}
-	page := strings.TrimSpace(stdout.String())
-	if !strings.HasPrefix(page, "<!DOCTYPE html>") || !strings.HasSuffix(page, "</html>") {
-		t.Errorf("got more than the page: %.40q ... %q", page, page[strings.LastIndex(page, "\n")+1:])
+}
+
+func TestFollowLinks(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
 	}
-	if want := "Wrote /dev/stdout\n"; stderr.String() != want {
-		t.Errorf("got message %q, want %q", &stderr, want)
+	if err := os.MkdirAll(filepath.Join(root, "build", "exports"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "match.html"), []byte("unrelated"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for name, target := range map[string]string{
+		"exports": "build/exports", "latest.html": "exports/../match.html", "chain.html": "latest.html",
+		"absolute.html": filepath.Join(root, "build", "new.html"), "existing.html": "match.html",
+		"loop.html": "loop.html", "lost.html": "missing/match.html",
+	} {
+		if err := os.Symlink(target, filepath.Join(root, name)); err != nil {
+			t.Skip(err)
+		}
+	}
+	for _, tt := range []struct{ name, want string }{
+		{"new.html", "new.html"},
+		{"match.html", "match.html"},
+		{"existing.html", "match.html"},
+		{"latest.html", "build/match.html"},
+		{"chain.html", "build/match.html"},
+		{"absolute.html", "build/new.html"},
+		{"exports/../new.html", "build/new.html"},
+		{"loop.html", ""},
+		{"lost.html", ""},
+		{"missing/new.html", ""},
+	} {
+		got, err := followLinks(root + "/" + tt.name)
+		if tt.want == "" {
+			if err == nil {
+				t.Errorf("%s leads to %s, want an error", tt.name, got)
+			}
+		} else if want := filepath.Join(root, tt.want); err != nil || got != want {
+			t.Errorf("%s leads to %s (%v), want %s", tt.name, got, err, want)
+		}
+	}
+
+	if err := replaceFile(filepath.Join(root, "latest.html"), func(w io.Writer) error {
+		_, err := io.WriteString(w, "page")
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]string{"match.html": "unrelated", "build/match.html": "page"} {
+		if content, err := os.ReadFile(filepath.Join(root, name)); string(content) != want {
+			t.Errorf("%s contains %q (%v), want %q", name, content, err, want)
+		}
 	}
 }
 
