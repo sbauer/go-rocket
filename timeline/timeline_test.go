@@ -1137,6 +1137,143 @@ func TestScanDemolish(t *testing.T) {
 	}
 }
 
+// Some replays send each demolition twice, with and without its effect, and
+// repeat both at keyframes.
+func TestScanDemolishWithAndWithoutEffect(t *testing.T) {
+	const attribute = "TAGame.Car_TA:ReplicatedDemolish"
+	first := rocket.Demolition{
+		Attacker: rocket.ActiveActor{Active: true, ActorID: 0}, Victim: rocket.ActiveActor{Active: true, ActorID: 1},
+		AttackerVelocity: rocket.Vector3f{X: 2200},
+	}
+	second := first
+	second.AttackerVelocity.X = 2300
+
+	s := newScan(&rocket.Replay{})
+	for id := int32(0); id < 2; id++ {
+		car := &actor{spawn: &rocket.SpawnedActor{Kind: rocket.TrajectoryKindCar}, player: noActor, end: 10}
+		s.live[id], s.drivers[car] = car, &actor{isPlayer: true}
+	}
+	car := s.live[1]
+	for _, step := range []struct {
+		frame int
+		value rocket.Demolition
+	}{{3, first}, {4, first}, {5, second}, {6, second}} {
+		s.update(step.frame, 1, car, attribute+"_CustomFX", rocket.DemolitionFX{Demolition: step.value})
+		s.update(step.frame, 1, car, attribute, step.value)
+	}
+	var frames []int
+	for _, demo := range s.demos {
+		frames = append(frames, demo.frame)
+	}
+	if want := []int{3, 5}; !reflect.DeepEqual(frames, want) {
+		t.Errorf("got demos at frames %v, want %v", frames, want)
+	}
+}
+
+// The attacker's car and player can arrive after the demolition, which some
+// replays send twice, and someone else can take over the car later.
+func TestBuildDemolitionPlayers(t *testing.T) {
+	objects := []string{
+		"Archetypes.Car.Car_Default", "TAGame.Default__PRI_TA", "Engine.Pawn:PlayerReplicationInfo",
+		"Engine.PlayerReplicationInfo:PlayerName", "TAGame.RBActor_TA:ReplicatedRBState",
+		"TAGame.Car_TA:ReplicatedDemolish", "TAGame.Car_TA:ReplicatedDemolish_CustomFX",
+	}
+	type actors = []rocket.ActorReplication
+	const link, name, state, plain, effect = 2, 3, 4, 5, 6
+	const car1, car2, car3, ann, bob, cat = 1, 2, 3, 11, 12, 13
+	to := func(id int32) rocket.ActiveActor { return rocket.ActiveActor{Active: true, ActorID: id} }
+	update := func(id, object int32, value interface{}) rocket.ActorReplication {
+		return rocket.ActorReplication{ActorID: id, Attributes: []rocket.AttributeUpdate{{ObjectIndex: object, Value: value}}}
+	}
+	car := func(id int32) actors {
+		return actors{
+			{ActorID: id, Spawn: &rocket.SpawnedActor{ObjectIndex: 0, Kind: rocket.TrajectoryKindCar}},
+			update(id, state, rocket.RigidBodyState{Rotation: rocket.Quaternion{W: 1}}),
+		}
+	}
+	join := func(groups ...actors) (all actors) {
+		for _, group := range groups {
+			all = append(all, group...)
+		}
+		return all
+	}
+	var players actors
+	for id, text := range map[int32]string{ann: "ann", bob: "bob", cat: "cat"} {
+		players = append(players, rocket.ActorReplication{ActorID: id, Spawn: &rocket.SpawnedActor{ObjectIndex: 1}}, update(id, name, text))
+	}
+	const dan = 14
+	unnamed := actors{{ActorID: dan, Spawn: &rocket.SpawnedActor{ObjectIndex: 1}}, update(car1, link, to(dan))}
+	victim := join(players, car(car2), actors{update(car2, link, to(bob))})
+	demo := rocket.Demolition{Attacker: to(car1), Victim: to(car2)}
+	first := actors{update(car2, effect, rocket.DemolitionFX{Demolition: demo})}
+	second := actors{update(car2, plain, demo)}
+	linked := actors{update(car1, link, to(ann))}
+	deleted, handedOver := actors{{ActorID: car1, Deleted: true}}, actors{update(car1, link, to(cat))}
+	otherCar := join(car(car3), actors{update(car3, link, to(ann))}) // Lists ann as a player.
+
+	for _, tt := range []struct {
+		name   string
+		frames []actors
+		want   []string
+		open   int // Demolitions that still wait for a player at the end.
+	}{
+		{"player known", []actors{join(victim, car(car1), linked), join(first, second)}, []string{"100 ann bob"}, 0},
+		{"player known later", []actors{join(victim, car(car1)), first, join(linked, second)}, []string{"100 ann bob"}, 0},
+		{"player never known", []actors{join(victim, car(car1)), first, second}, nil, 1},
+		{"car removed before its player is known", []actors{join(victim, car(car1)), first, deleted, second}, nil, 0},
+		{"car spawns later in the frame", []actors{victim, join(first, car(car1), linked, second)}, []string{"100 ann bob"}, 0},
+		{"car never spawns", []actors{victim, first, join(car(car1), linked, second)}, nil, 0},
+		{"car spawns and disappears in the frame", []actors{
+			victim, join(first, car(car1), linked, second, deleted), otherCar,
+		}, []string{"100 ann bob"}, 0},
+		{"ID reused in the frame", []actors{
+			victim, join(first, car(car1), linked, second, deleted, car(car1), handedOver), otherCar,
+		}, []string{"100 ann bob"}, 0},
+		{"new driver later", []actors{
+			join(victim, car(car1), linked), join(first, second), handedOver, otherCar,
+		}, []string{"100 ann bob"}, 0},
+		{"new driver named after it", []actors{
+			join(victim, car(car1), linked), join(unnamed, first, actors{update(dan, name, "dan")}, second),
+		}, []string{"100 dan bob"}, 0},
+		{"driver named after leaving the car", []actors{
+			join(victim, car(car1), unnamed), join(first, second), handedOver,
+			join(actors{update(dan, name, "dan")}, car(car3), actors{update(car3, link, to(dan))}),
+		}, []string{"100 dan bob"}, 0},
+		{"driver spawns after leaving the car", []actors{
+			join(victim, car(car1)),
+			join(unnamed[1:], first, second, handedOver, unnamed[:1], actors{update(dan, name, "dan")}),
+			join(car(car3), actors{update(car3, link, to(dan))}),
+		}, []string{"100 dan bob"}, 0},
+		{"new driver leaves before it", []actors{
+			join(victim, car(car1), linked), join(unnamed, actors{{ActorID: dan, Deleted: true}}, first, second), otherCar,
+		}, []string{"100 ann bob"}, 0},
+		{"player and new driver in one frame", []actors{
+			join(victim, car(car1)), join(first, linked, second, handedOver), otherCar,
+		}, []string{"100 ann bob"}, 0},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			replay := &rocket.Replay{Objects: objects}
+			for i, frame := range tt.frames {
+				replay.Frames = append(replay.Frames, rocket.NetworkFrame{Time: 1 + 0.1*float32(i), Delta: 0.1, Actors: frame})
+			}
+			timeline, err := Build(replay)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var demos []string
+			for _, demo := range timeline.Demos {
+				demos = append(demos, fmt.Sprint(demo.Time, " ", timeline.Players[demo.Attacker].Name, " ", timeline.Players[demo.Victim].Name))
+			}
+			if !reflect.DeepEqual(demos, tt.want) {
+				t.Errorf("got demos %q, want %q", demos, tt.want)
+			}
+			if got := len(scanFrames(replay).openDemos); got != tt.open {
+				t.Errorf("got %d demolitions that wait for a player, want %d", got, tt.open)
+			}
+		})
+	}
+}
+
 func TestBuildRejectsReplaysWithoutMovement(t *testing.T) {
 	replay, err := parsers.ParseFile("../samples/first.replay", parsers.ParseOptions{})
 	if err != nil {

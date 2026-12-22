@@ -49,7 +49,14 @@ type (
 	teamScore  struct{ frame, team, score int }
 	demolition struct {
 		frame            int
-		attacker, victim *actor
+		attackerID       int32
+		by, of           *actor // The cars. The attacker's is nil until it spawns.
+		attacker, victim driver
+	}
+	// driver is who drove a car at a certain moment.
+	driver struct {
+		id     int32  // The linked player actor, or noActor.
+		player *actor // Nil until it is linked and has spawned.
 	}
 	boostChange struct {
 		frame       int
@@ -102,7 +109,8 @@ type scan struct {
 	timer     []Countdown // Only the start and end of each countdown.
 	boost     []boostChange
 	pickups   []pickup
-	demos     []demolition
+	demos     []*demolition
+	openDemos []*demolition      // Those without both players yet.
 	carries   map[*actor][]carry // By ball.
 
 	attachments  []attachment      // Of the current frame.
@@ -150,6 +158,7 @@ func scanFrames(replay *rocket.Replay) *scan {
 			}
 		}
 		s.link()
+		s.dropOpenDemos()
 		s.reportBoost(frame)
 		s.reportCarries(frame)
 	}
@@ -187,6 +196,13 @@ func (s *scan) spawn(frame, last int, id int32, spawn *rocket.SpawnedActor) {
 		s.tracked[trajectoryKey{id, spawned.instance}] = spawned
 	}
 	s.live[id] = spawned
+	for _, demo := range s.openDemos {
+		// The attacker's car can follow the demolition in the same frame. A later
+		// actor with the same ID is not the attacker.
+		if demo.by == nil && demo.attackerID == id && demo.frame == frame {
+			demo.by = spawned
+		}
+	}
 }
 
 // remove ends an actor lifetime and drops links to its ID, which can be reused.
@@ -215,8 +231,10 @@ func (a *actor) hide(frame int) {
 	}
 }
 
-// link records the player of each car. A car keeps its last known player,
-// because the game drops the link when a car is demolished or its player leaves.
+// link records the player of each car, and of demolitions that still miss one.
+// A car keeps its last known player, because the game drops the link when a car
+// is demolished or its player leaves. It runs before links change, so that a
+// demolition keeps its first known players when someone takes over a car.
 func (s *scan) link() {
 	for _, car := range s.live {
 		if car.spawn.Kind != rocket.TrajectoryKindCar || car.player == noActor {
@@ -225,6 +243,32 @@ func (s *scan) link() {
 		if player := s.live[car.player]; player != nil && player.isPlayer {
 			s.drivers[car] = player
 		}
+	}
+	open := s.openDemos[:0]
+	for _, demo := range s.openDemos {
+		demo.attacker.find(s, demo.by)
+		demo.victim.find(s, demo.of)
+		if demo.attacker.player == nil || demo.victim.player == nil {
+			open = append(open, demo)
+		}
+	}
+	s.openDemos = open
+}
+
+// find sets the driver to the player actor that the car is linked to, whose name
+// can still be missing, or to the last known one if the link is gone. The first
+// link counts, even if its player spawns after someone else took over the car.
+func (d *driver) find(s *scan, car *actor) {
+	if d.player != nil || car == nil {
+		return
+	}
+	if d.id == noActor {
+		d.id = car.player
+	}
+	if d.id == noActor {
+		d.player = s.drivers[car]
+	} else {
+		d.player = s.live[d.id]
 	}
 }
 
@@ -592,7 +636,8 @@ func (s *scan) demolish(frame int, id int32, car *actor, attribute string, value
 			uncredited, victim = true, rocket.ActiveActor{Active: true, ActorID: id}
 		}
 	case rocket.DemolitionFX:
-		attacker, victim = demo.Demolition.Attacker, demo.Demolition.Victim
+		// The game can send the same demolition without the effect as well.
+		value, attacker, victim = demo.Demolition, demo.Demolition.Attacker, demo.Demolition.Victim
 	default:
 		return
 	}
@@ -604,9 +649,24 @@ func (s *scan) demolish(frame int, id int32, car *actor, attribute string, value
 	if uncredited || !attacker.Active || attacker.ActorID == id {
 		return
 	}
-	s.link()
-	by, of := s.drivers[s.live[attacker.ActorID]], s.drivers[car]
-	if by != nil && of != nil {
-		s.demos = append(s.demos, demolition{frame, by, of})
+	demo := &demolition{
+		frame: frame, attackerID: attacker.ActorID, by: s.live[attacker.ActorID], of: car,
+		attacker: driver{id: noActor}, victim: driver{id: noActor},
 	}
+	s.demos = append(s.demos, demo)
+	s.openDemos = append(s.openDemos, demo)
+	s.link()
+}
+
+// dropOpenDemos stops waiting for players who can no longer arrive, because
+// their car was removed or did not spawn in the frame of the demolition.
+func (s *scan) dropOpenDemos() {
+	open := s.openDemos[:0]
+	for _, demo := range s.openDemos {
+		if demo.by != nil && (demo.attacker.player != nil || !demo.by.removed) &&
+			(demo.victim.player != nil || !demo.of.removed) {
+			open = append(open, demo)
+		}
+	}
+	s.openDemos = open
 }
