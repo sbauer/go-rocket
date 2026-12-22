@@ -48,13 +48,31 @@ func Build(replay *rocket.Replay) (*Timeline, error) {
 		timeline.Phases[i].Time = clock.ms(timeline.Phases[i].Time)
 	}
 
+	carriers := make(map[*actor]movement)
+	for _, carries := range s.carries {
+		for _, carry := range carries {
+			carriers[carry.car] = movement{}
+		}
+	}
+	for _, trajectory := range trajectories {
+		current := s.tracked[trajectoryKey{trajectory.ActorID, trajectory.Instance}]
+		if _, ok := carriers[current]; ok {
+			moved := movement{samples: trajectory.Samples}
+			for _, track := range buildTracks(trajectory, nil, current.end, clock) {
+				moved.times = append(moved.times, track.Times...)
+			}
+			carriers[current] = moved
+		}
+	}
 	players := newRoster(timeline)
 	for _, trajectory := range trajectories {
 		current := s.tracked[trajectoryKey{trajectory.ActorID, trajectory.Instance}]
 		if current == nil {
 			return nil, fmt.Errorf("actor %d instance %d has no lifetime", trajectory.ActorID, trajectory.Instance)
 		}
-		tracks := buildTracks(trajectory, current.end, clock)
+		var carried map[int]int
+		trajectory.Samples, carried = addCarries(trajectory.Samples, s.carries[current], carriers, clock)
+		tracks := buildTracks(trajectory, carried, current.end, clock)
 		if len(tracks) == 0 {
 			continue
 		}
@@ -136,9 +154,110 @@ func identity(player *actor) string {
 	return fmt.Sprintf("%d/%v/%d", id.SystemID, id.RemoteID, id.LocalID)
 }
 
+// movement holds the samples of a car and the playback times of those that are
+// in its tracks, in milliseconds.
+type movement struct {
+	samples []rocket.PositionSample
+	times   []int
+}
+
+// moves reports whether a car leaves the place of a sample before the next one
+// in the same track.
+func (m movement) moves(i int, clock *frameClock) bool {
+	if i+1 == len(m.times) || clock.segments[m.samples[i].Frame] != clock.segments[m.samples[i+1].Frame] {
+		return false
+	}
+	velocity := m.samples[i].LinearVelocity
+	return velocity != nil && *velocity != (rocket.Vector3f{})
+}
+
+// splitCarries splits carries at cuts, as tracks are.
+func splitCarries(carries []carry, clock *frameClock) []carry {
+	var parts []carry
+	for _, whole := range carries {
+		for start := whole.start; start <= whole.end; {
+			end := clock.segmentEnd(start)
+			if end > whole.end {
+				end = whole.end
+			}
+			parts = append(parts, carry{start, end, whole.car})
+			start = end + 1
+		}
+	}
+	return parts
+}
+
+// addCarries moves a ball along with the cars that carry it. The game sends no
+// positions for the ball then. It also returns the times of the added samples by
+// frame, which are those of the car so that both move as one. If the times of
+// two cars overlap, the ball stays with the first one for as long as it can.
+//
+// A car can have its last sample before it gets the ball, such as when it stands
+// still. The ball then gets that sample too.
+func addCarries(ball []rocket.PositionSample, carries []carry, carriers map[*actor]movement, clock *frameClock) ([]rocket.PositionSample, map[int]int) {
+	if len(carries) == 0 {
+		return ball, nil
+	}
+	carried := make(map[int]int)
+	sent := make(map[int]bool)
+	for _, sample := range ball {
+		sent[sample.Frame] = true
+	}
+	merged := append([]rocket.PositionSample{}, ball...)
+	last := 0
+	for _, carry := range splitCarries(carries, clock) {
+		car := carriers[carry.car]
+		var kept []rocket.PositionSample
+		before := -1 // The last sample in the same track before those that are kept.
+		for i, at := range car.times {
+			sample := car.samples[i]
+			if sample.Frame > carry.end {
+				break
+			}
+			if sample.Frame >= carry.start && !sent[sample.Frame] && at >= last {
+				kept = append(kept, sample)
+				carried[sample.Frame] = at
+			} else if len(kept) == 0 && clock.segments[sample.Frame] == clock.segments[carry.start] {
+				before = i
+			}
+		}
+
+		start := carry.start
+		for start < carry.end && sent[start] {
+			start++
+		}
+		free := !sent[start] && (len(kept) == 0 || kept[0].Frame > start)
+		if free && before >= 0 {
+			at, from := car.times[before], clock.ms(start)
+			if from < last {
+				from = last
+			}
+			reached := at >= from
+			if !reached && !car.moves(before, clock) {
+				at, reached = from, true
+			}
+			if reached && (len(kept) == 0 || at < carried[kept[0].Frame]) {
+				held := car.samples[before]
+				held.Frame = start
+				carried[start] = at
+				kept = append(kept, held)
+			}
+		}
+		for _, sample := range kept {
+			if at := carried[sample.Frame]; at > last {
+				last = at
+			}
+		}
+		merged = append(merged, kept...)
+	}
+	sort.SliceStable(merged, func(i, j int) bool { return merged[i].Frame < merged[j].Frame })
+	return merged, carried
+}
+
 // buildTracks splits a trajectory at cuts and quantizes it. Samples after the
-// end frame belong to a car or ball that is no longer visible.
-func buildTracks(trajectory rocket.ActorTrajectory, end int, clock *frameClock) []Track {
+// end frame belong to a car or ball that is no longer visible. Carried holds the
+// known times of samples by frame.
+func buildTracks(trajectory rocket.ActorTrajectory, carried map[int]int, end int, clock *frameClock) []Track {
 	var tracks []Track
 	samples := trajectory.Samples
 	for len(samples) > 0 && samples[len(samples)-1].Frame > end {
@@ -153,14 +272,14 @@ func buildTracks(trajectory rocket.ActorTrajectory, end int, clock *frameClock) 
 		if end < lastFrame {
 			lastFrame = end
 		}
-		tracks = append(tracks, buildTrack(string(trajectory.Kind), samples[:count], lastFrame, clock))
+		tracks = append(tracks, buildTrack(string(trajectory.Kind), samples[:count], carried, lastFrame, clock))
 		samples = samples[count:]
 	}
 	return tracks
 }
 
-func buildTrack(kind string, samples []rocket.PositionSample, lastFrame int, clock *frameClock) Track {
-	track := Track{Kind: kind, End: clock.ms(lastFrame), Times: sampleTimes(samples, clock, lastFrame)}
+func buildTrack(kind string, samples []rocket.PositionSample, carried map[int]int, lastFrame int, clock *frameClock) Track {
+	track := Track{Kind: kind, End: clock.ms(lastFrame), Times: sampleTimes(samples, carried, clock, lastFrame)}
 	for i, sample := range samples {
 		var velocity rocket.Vector3f
 		if sample.LinearVelocity != nil {
