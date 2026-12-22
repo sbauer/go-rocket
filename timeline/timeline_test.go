@@ -1206,6 +1206,8 @@ func TestBuildDemolitionPlayers(t *testing.T) {
 	first := actors{update(car2, effect, rocket.DemolitionFX{Demolition: demo})}
 	second := actors{update(car2, plain, demo)}
 	linked := actors{update(car1, link, to(ann))}
+	deleted, handedOver := actors{{ActorID: car1, Deleted: true}}, actors{update(car1, link, to(cat))}
+	otherCar := join(car(car3), actors{update(car3, link, to(ann))}) // Lists ann as a player.
 
 	for _, tt := range []struct {
 		name   string
@@ -1217,9 +1219,17 @@ func TestBuildDemolitionPlayers(t *testing.T) {
 		{"player never known", []actors{join(victim, car(car1)), first, second}, nil},
 		{"car spawns later in the frame", []actors{victim, join(first, car(car1), linked, second)}, []string{"100 ann bob"}},
 		{"car never spawns", []actors{victim, first, join(car(car1), linked, second)}, nil},
+		{"car spawns and disappears in the frame", []actors{
+			victim, join(first, car(car1), linked, second, deleted), otherCar,
+		}, []string{"100 ann bob"}},
+		{"ID reused in the frame", []actors{
+			victim, join(first, car(car1), linked, second, deleted, car(car1), handedOver), otherCar,
+		}, []string{"100 ann bob"}},
 		{"new driver later", []actors{
-			join(victim, car(car1), linked), join(first, second), {update(car1, link, to(cat))},
-			join(car(car3), actors{update(car3, link, to(ann))}),
+			join(victim, car(car1), linked), join(first, second), handedOver, otherCar,
+		}, []string{"100 ann bob"}},
+		{"player and new driver in one frame", []actors{
+			join(victim, car(car1)), join(first, linked, second, handedOver), otherCar,
 		}, []string{"100 ann bob"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
