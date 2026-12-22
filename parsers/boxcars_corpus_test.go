@@ -192,7 +192,7 @@ func loadBoxcarsSnapshots(snapshotsDir string) (map[string]int, error) {
 		if err != nil {
 			return nil, fmt.Errorf("read snapshot %q: %w", path, err)
 		}
-		inputFile, frames, err := parseBoxcarsSnapshot(data)
+		inputFile, body, err := parseBoxcarsSnapshotHeader(data)
 		if err != nil {
 			return nil, fmt.Errorf("parse snapshot %q: %w", entry.Name(), err)
 		}
@@ -203,6 +203,10 @@ func loadBoxcarsSnapshots(snapshotsDir string) (map[string]int, error) {
 		replayName := strings.TrimPrefix(normalizedInput, goodPrefix)
 		if strings.Contains(replayName, "/") {
 			continue
+		}
+		frames, err := parseBoxcarsSnapshotFrames(body)
+		if err != nil {
+			return nil, fmt.Errorf("parse snapshot %q: %w", entry.Name(), err)
 		}
 		if _, exists := snapshots[replayName]; exists {
 			return nil, fmt.Errorf("duplicate snapshot for replay %q", replayName)
@@ -215,43 +219,57 @@ func loadBoxcarsSnapshots(snapshotsDir string) (map[string]int, error) {
 	return snapshots, nil
 }
 
-func parseBoxcarsSnapshot(data []byte) (string, int, error) {
+func parseBoxcarsSnapshotHeader(data []byte) (inputFile, body string, err error) {
 	normalized := strings.ReplaceAll(string(data), "\r\n", "\n")
 	if !strings.HasPrefix(normalized, "---\n") {
-		return "", 0, errors.New("missing frontmatter header")
+		return "", "", errors.New("missing frontmatter header")
 	}
 	rest := normalized[len("---\n"):]
 	sep := strings.Index(rest, "\n---\n")
 	if sep < 0 {
-		return "", 0, errors.New("unterminated frontmatter header")
+		return "", "", errors.New("unterminated frontmatter header")
 	}
 	frontmatter := rest[:sep]
-	body := rest[sep+len("\n---\n"):]
+	body = rest[sep+len("\n---\n"):]
 
-	var inputFile string
 	for _, line := range strings.Split(frontmatter, "\n") {
 		if strings.HasPrefix(line, "input_file:") {
 			inputFile = strings.TrimSpace(strings.TrimPrefix(line, "input_file:"))
 			break
 		}
 	}
-	if inputFile == "" {
-		return "", 0, errors.New("missing input_file in frontmatter")
-	}
+	return inputFile, body, nil
+}
 
+func parseBoxcarsSnapshotFrames(body string) (int, error) {
 	var payload struct {
 		Frames *int `json:"frames"`
 	}
 	if err := json.Unmarshal([]byte(body), &payload); err != nil {
-		return "", 0, fmt.Errorf("decode snapshot JSON: %w", err)
+		return 0, fmt.Errorf("decode snapshot JSON: %w", err)
 	}
 	if payload.Frames == nil {
-		return "", 0, errors.New("missing frames field in snapshot JSON")
+		return 0, errors.New("missing frames field in snapshot JSON")
 	}
 	if *payload.Frames < 0 {
-		return "", 0, fmt.Errorf("negative frames count: %d", *payload.Frames)
+		return 0, fmt.Errorf("negative frames count: %d", *payload.Frames)
 	}
-	return inputFile, *payload.Frames, nil
+	return *payload.Frames, nil
+}
+
+func parseBoxcarsSnapshot(data []byte) (string, int, error) {
+	inputFile, body, err := parseBoxcarsSnapshotHeader(data)
+	if err != nil {
+		return "", 0, err
+	}
+	if inputFile == "" {
+		return "", 0, errors.New("missing input_file in frontmatter")
+	}
+	frames, err := parseBoxcarsSnapshotFrames(body)
+	if err != nil {
+		return "", 0, err
+	}
+	return inputFile, frames, nil
 }
 
 func TestParseBoxcarsSnapshot(t *testing.T) {
@@ -482,7 +500,11 @@ func TestEvaluateBoxcarsCorpus(t *testing.T) {
 		defer os.RemoveAll(dir)
 
 		otherSnap := filepath.Join(dir, "tests", "snapshots", "bad.snap")
-		if err := ioutil.WriteFile(otherSnap, []byte("---\ninput_file: assets/replays/bad/a.replay\n---\n{\"frames\": 99}\n"), 0600); err != nil {
+		if err := ioutil.WriteFile(otherSnap, []byte("---\ninput_file: assets/replays/bad/a.replay\n---\n{\"error\": \"invalid header\"}\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		noInputSnap := filepath.Join(dir, "tests", "snapshots", "unit.snap")
+		if err := ioutil.WriteFile(noInputSnap, []byte("---\nsource: tests/unit.rs\n---\nplain text output\n"), 0600); err != nil {
 			t.Fatal(err)
 		}
 		problems, passed, total, err := evaluateBoxcarsCorpus(dir, map[string]string{}, func(string) (int, error) {
@@ -500,6 +522,21 @@ func TestEvaluateBoxcarsCorpus(t *testing.T) {
 			return 10, nil
 		}); err == nil || !strings.Contains(err.Error(), `duplicate snapshot for replay "a.replay"`) {
 			t.Fatalf("got err %v, want duplicate snapshot error", err)
+		}
+	})
+
+	t.Run("good snapshot missing frames field still fails", func(t *testing.T) {
+		dir := setupDir(t, []string{"a.replay"}, map[string]int{})
+		defer os.RemoveAll(dir)
+
+		badGoodSnap := filepath.Join(dir, "tests", "snapshots", "good_missing_frames.snap")
+		if err := ioutil.WriteFile(badGoodSnap, []byte("---\ninput_file: assets/replays/good/a.replay\n---\n{\"error\": \"unexpected\"}\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, _, err := evaluateBoxcarsCorpus(dir, map[string]string{}, func(string) (int, error) {
+			return 10, nil
+		}); err == nil || !strings.Contains(err.Error(), "missing frames field") {
+			t.Fatalf("got err %v, want missing frames field error", err)
 		}
 	})
 }
