@@ -16,9 +16,7 @@ import (
 	"github.com/sbauer/go-rocket/source"
 )
 
-// Parser parses the replay file
-type Parser struct {
-	dataSource       source.Source
+type replayParser struct {
 	crcValidation    CRCValidationMode
 	decodeNetwork    bool
 	networkErrorMode NetworkErrorMode
@@ -27,6 +25,14 @@ type Parser struct {
 	maxNetworkBytes  int64
 	propertyDepth    int
 }
+
+type sentinelError struct {
+	sentinel error
+	msg      string
+}
+
+func (e sentinelError) Error() string { return e.msg }
+func (e sentinelError) Unwrap() error { return e.sentinel }
 
 const maxPropertyDepth = 128
 
@@ -65,20 +71,20 @@ type ParseOptions struct {
 	MaxNetworkBytes int64
 }
 
-// HeaderData is used to pull binary header data from the replay file
-type HeaderData struct {
+type headerData struct {
 	HeaderSize      int32
 	CRC             uint32
 	EngineVersion   uint32
 	LicenseeVersion uint32
 }
 
-// Parse processes the replay file and returns an instance of Replay
+// Parse processes a replay from a source.Source using default options.
+// New code can use ParseFile, ParseBytes, or ParseReader directly.
 func Parse(dataSource source.Source) (*rocket.Replay, error) {
 	return ParseWithOptions(dataSource, ParseOptions{})
 }
 
-// ParseFile parses a replay from a file using the supplied options.
+// ParseFile parses a replay from a file path using the supplied options.
 // The file is streamed directly so MaxHeaderBytes and MaxBodyBytes stop reads
 // before buffering an oversized outer section (MaxNetworkBytes is checked once
 // the body buffer is parsed and bounds the separate network stream copy).
@@ -91,7 +97,26 @@ func ParseFile(fileName string, options ParseOptions) (*rocket.Replay, error) {
 		return nil, err
 	}
 	defer file.Close()
-	parser := &Parser{
+	return ParseReader(file, options)
+}
+
+// ParseBytes parses a replay from an in-memory byte slice using the supplied options.
+func ParseBytes(data []byte, options ParseOptions) (*rocket.Replay, error) {
+	return ParseReader(bytes.NewReader(data), options)
+}
+
+// ParseReader parses a replay from an io.Reader using the supplied options.
+// Outer section limits (MaxHeaderBytes and MaxBodyBytes) stop reads before
+// buffering a rejected section; MaxNetworkBytes bounds the separate network
+// stream copy after the body buffer is read.
+func ParseReader(reader io.Reader, options ParseOptions) (*rocket.Replay, error) {
+	if err := validateParseOptions(options); err != nil {
+		return nil, err
+	}
+	if reader == nil {
+		return nil, errors.New("reader is nil")
+	}
+	parser := &replayParser{
 		crcValidation:    options.CRCValidation,
 		decodeNetwork:    options.DecodeNetwork,
 		networkErrorMode: options.NetworkErrorMode,
@@ -99,10 +124,11 @@ func ParseFile(fileName string, options ParseOptions) (*rocket.Replay, error) {
 		maxBodyBytes:     options.MaxBodyBytes,
 		maxNetworkBytes:  options.MaxNetworkBytes,
 	}
-	return parser.parseFile(file)
+	return parser.parseFile(reader)
 }
 
-// ParseWithOptions processes a replay file using the supplied options.
+// ParseWithOptions processes a replay from a source.Source using the supplied options.
+// New code can use ParseFile, ParseBytes, or ParseReader directly.
 func ParseWithOptions(dataSource source.Source, options ParseOptions) (*rocket.Replay, error) {
 	if err := validateParseOptions(options); err != nil {
 		return nil, err
@@ -120,16 +146,7 @@ func ParseWithOptions(dataSource source.Source, options ParseOptions) (*rocket.R
 		return nil, errors.New("source reader is nil")
 	}
 
-	parser := &Parser{
-		dataSource:       dataSource,
-		crcValidation:    options.CRCValidation,
-		decodeNetwork:    options.DecodeNetwork,
-		networkErrorMode: options.NetworkErrorMode,
-		maxHeaderBytes:   options.MaxHeaderBytes,
-		maxBodyBytes:     options.MaxBodyBytes,
-		maxNetworkBytes:  options.MaxNetworkBytes,
-	}
-	return parser.parseFile(reader)
+	return ParseReader(reader, options)
 }
 
 func validateParseOptions(options ParseOptions) error {
@@ -151,7 +168,7 @@ func validateParseOptions(options ParseOptions) error {
 	return nil
 }
 
-func (parser *Parser) parseFile(reader io.Reader) (*rocket.Replay, error) {
+func (parser *replayParser) parseFile(reader io.Reader) (*rocket.Replay, error) {
 	replay := rocket.NewReplay()
 
 	headerSize, err := readCount(reader)
@@ -167,20 +184,20 @@ func (parser *Parser) parseFile(reader io.Reader) (*rocket.Replay, error) {
 		return nil, fmt.Errorf("header CRC: %w", err)
 	}
 
-	headerData, err := read(reader, int64(headerSize))
+	headerBytes, err := read(reader, int64(headerSize))
 	if err != nil {
 		return nil, fmt.Errorf("header data: %w", err)
 	}
 	if parser.crcValidation == CRCValidationAlways {
-		if err := validateCRC("header", headerCRC, headerData); err != nil {
+		if err := validateCRC("header", headerCRC, headerBytes); err != nil {
 			return nil, err
 		}
 	}
 
-	headerReader := bytes.NewReader(headerData)
-	headerInfo := &HeaderData{HeaderSize: headerSize, CRC: headerCRC}
+	headerReader := bytes.NewReader(headerBytes)
+	headerInfo := &headerData{HeaderSize: headerSize, CRC: headerCRC}
 	if err := parser.parseHeader(headerReader, replay, headerInfo); err != nil {
-		if crcErr := parser.headerCRCErrorOnParseFailure(headerCRC, headerData, err); crcErr != nil {
+		if crcErr := parser.headerCRCErrorOnParseFailure(headerCRC, headerBytes, err); crcErr != nil {
 			return nil, crcErr
 		}
 		return nil, fmt.Errorf("header: %w", err)
@@ -188,7 +205,7 @@ func (parser *Parser) parseFile(reader io.Reader) (*rocket.Replay, error) {
 
 	properties, orderedProperties, err := parser.parseProperties(headerReader, replay)
 	if err != nil {
-		if crcErr := parser.headerCRCErrorOnParseFailure(headerCRC, headerData, err); crcErr != nil {
+		if crcErr := parser.headerCRCErrorOnParseFailure(headerCRC, headerBytes, err); crcErr != nil {
 			return nil, crcErr
 		}
 		return nil, fmt.Errorf("header properties: %w", err)
@@ -217,7 +234,7 @@ func (parser *Parser) parseFile(reader io.Reader) (*rocket.Replay, error) {
 	return replay, nil
 }
 
-func (parser *Parser) headerCRCErrorOnParseFailure(expected uint32, data []byte, parseErr error) error {
+func (parser *replayParser) headerCRCErrorOnParseFailure(expected uint32, data []byte, parseErr error) error {
 	if parser.crcValidation != CRCValidationOnParseError {
 		return nil
 	}
@@ -227,9 +244,8 @@ func (parser *Parser) headerCRCErrorOnParseFailure(expected uint32, data []byte,
 	return nil
 }
 
-func (parser *Parser) parseBody(reader io.Reader, replay *rocket.Replay) error {
-	bodyParser := &BodyParser{
-		dataSource:      parser.dataSource,
+func (parser *replayParser) parseBody(reader io.Reader, replay *rocket.Replay) error {
+	bodyParser := &bodyParser{
 		crcValidation:   parser.crcValidation,
 		maxBodyBytes:    parser.maxBodyBytes,
 		maxNetworkBytes: parser.maxNetworkBytes,
@@ -254,7 +270,7 @@ func (parser *Parser) parseBody(reader io.Reader, replay *rocket.Replay) error {
 	return nil
 }
 
-func (parser *Parser) parseProperties(reader io.Reader, replay *rocket.Replay) (map[string]*rocket.Property, []*rocket.Property, error) {
+func (parser *replayParser) parseProperties(reader io.Reader, replay *rocket.Replay) (map[string]*rocket.Property, []*rocket.Property, error) {
 	if parser.propertyDepth >= maxPropertyDepth {
 		return nil, nil, fmt.Errorf("property nesting exceeds %d levels", maxPropertyDepth)
 	}
@@ -282,7 +298,7 @@ func (parser *Parser) parseProperties(reader io.Reader, replay *rocket.Replay) (
 	return properties, orderedProperties, nil
 }
 
-func (parser *Parser) parseProperty(reader io.Reader, replay *rocket.Replay) (*rocket.Property, error) {
+func (parser *replayParser) parseProperty(reader io.Reader, replay *rocket.Replay) (*rocket.Property, error) {
 	name, initialError := readIdentifier(reader)
 
 	if initialError != nil {
@@ -342,7 +358,7 @@ func (parser *Parser) parseProperty(reader io.Reader, replay *rocket.Replay) (*r
 	return prop, nil
 }
 
-func (parser *Parser) parsePropertyGroups(reader io.Reader, replay *rocket.Replay) ([]*rocket.PropertyGroup, error) {
+func (parser *replayParser) parsePropertyGroups(reader io.Reader, replay *rocket.Replay) ([]*rocket.PropertyGroup, error) {
 	totalGroups, err := readCount(reader)
 	if err != nil {
 		return nil, err
@@ -361,7 +377,7 @@ func (parser *Parser) parsePropertyGroups(reader io.Reader, replay *rocket.Repla
 	return groups, nil
 }
 
-func (parser *Parser) parsePropertyValue(reader io.Reader, typeName string, legacy bool) (interface{}, error) {
+func (parser *replayParser) parsePropertyValue(reader io.Reader, typeName string, legacy bool) (interface{}, error) {
 	switch typeName {
 	case "IntProperty":
 		return readInt32(reader)
@@ -407,7 +423,7 @@ func (parser *Parser) parsePropertyValue(reader io.Reader, typeName string, lega
 	}
 }
 
-func (parser *Parser) parseHeader(reader io.Reader, replay *rocket.Replay, headerInfo *HeaderData) error {
+func (parser *replayParser) parseHeader(reader io.Reader, replay *rocket.Replay, headerInfo *headerData) error {
 	var (
 		netVersion uint32
 		err        error
@@ -452,7 +468,7 @@ func (parser *Parser) parseHeader(reader io.Reader, replay *rocket.Replay, heade
 	return nil
 }
 
-func (info *HeaderData) supportsNetVersion() bool {
+func (info *headerData) supportsNetVersion() bool {
 	return info.EngineVersion > 865 && info.LicenseeVersion > 17
 }
 
@@ -707,7 +723,11 @@ func replayCRC32(data []byte) uint32 {
 func validateCRC(section string, expected uint32, data []byte) error {
 	actual := replayCRC32(data)
 	if actual != expected {
-		return fmt.Errorf("%s CRC mismatch: stored 0x%08x, computed 0x%08x", section, expected, actual)
+		return &rocket.CRCMismatchError{
+			Section:  section,
+			Stored:   expected,
+			Computed: actual,
+		}
 	}
 	return nil
 }

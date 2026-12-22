@@ -106,14 +106,25 @@ func TestParseSizeLimits(t *testing.T) {
 		}
 	})
 
-	t.Run("streaming reader stops before reading rejected section", func(t *testing.T) {
+	t.Run("ParseReader stops before reading rejected section", func(t *testing.T) {
 		counting := &countingReader{r: bytes.NewReader(data)}
-		parser := &Parser{maxHeaderBytes: 1}
-		if _, err := parser.parseFile(counting); err == nil || !strings.Contains(err.Error(), "header size") {
+		if _, err := ParseReader(counting, ParseOptions{MaxHeaderBytes: 1}); err == nil || !strings.Contains(err.Error(), "header size") {
 			t.Fatalf("got %v, want header size limit error", err)
 		}
 		if counting.n != 4 {
 			t.Fatalf("read %d bytes before rejecting header, want 4", counting.n)
+		}
+	})
+
+	t.Run("ParseBytes and ParseReader enforce all size limits", func(t *testing.T) {
+		if _, err := ParseBytes(data, ParseOptions{MaxHeaderBytes: headerSize - 1}); err == nil || !strings.Contains(err.Error(), "header size") {
+			t.Fatalf("ParseBytes MaxHeaderBytes: got %v", err)
+		}
+		if _, err := ParseReader(bytes.NewReader(data), ParseOptions{MaxBodyBytes: networkSize}); err == nil || !strings.Contains(err.Error(), "body size") {
+			t.Fatalf("ParseReader MaxBodyBytes: got %v", err)
+		}
+		if _, err := ParseReader(bytes.NewReader(data), ParseOptions{MaxNetworkBytes: networkSize - 1}); err == nil || !strings.Contains(err.Error(), "network data size") {
+			t.Fatalf("ParseReader MaxNetworkBytes: got %v", err)
 		}
 	})
 }
@@ -172,7 +183,7 @@ func TestParseNetCacheTruncatedRecords(t *testing.T) {
 		var buf bytes.Buffer
 		putInt32(&buf, 1)  // count
 		putInt32(&buf, 42) // ObjectIndex only
-		bp := &BodyParser{reader: bytes.NewReader(buf.Bytes())}
+		bp := &bodyParser{reader: bytes.NewReader(buf.Bytes())}
 		_, err := bp.parseNetCache()
 		if !errors.Is(err, io.ErrUnexpectedEOF) {
 			t.Fatalf("got %v, want io.ErrUnexpectedEOF", err)
@@ -184,7 +195,7 @@ func TestParseNetCacheTruncatedRecords(t *testing.T) {
 		putInt32(&buf, 1)  // count
 		putInt32(&buf, 42) // ObjectIndex
 		putInt32(&buf, 7)  // ParentID only
-		bp := &BodyParser{reader: bytes.NewReader(buf.Bytes())}
+		bp := &bodyParser{reader: bytes.NewReader(buf.Bytes())}
 		_, err := bp.parseNetCache()
 		if !errors.Is(err, io.ErrUnexpectedEOF) {
 			t.Fatalf("got %v, want io.ErrUnexpectedEOF", err)
@@ -199,7 +210,7 @@ func TestParseNetCacheTruncatedRecords(t *testing.T) {
 		putInt32(&buf, 1)  // CacheID
 		putInt32(&buf, 1)  // propertyCount
 		putInt32(&buf, 99) // property ObjectIndex only
-		bp := &BodyParser{reader: bytes.NewReader(buf.Bytes())}
+		bp := &bodyParser{reader: bytes.NewReader(buf.Bytes())}
 		_, err := bp.parseNetCache()
 		if !errors.Is(err, io.ErrUnexpectedEOF) {
 			t.Fatalf("got %v, want io.ErrUnexpectedEOF", err)
@@ -209,7 +220,7 @@ func TestParseNetCacheTruncatedRecords(t *testing.T) {
 	t.Run("empty before entry returns EOF", func(t *testing.T) {
 		var buf bytes.Buffer
 		putInt32(&buf, 1) // count
-		bp := &BodyParser{reader: bytes.NewReader(buf.Bytes())}
+		bp := &bodyParser{reader: bytes.NewReader(buf.Bytes())}
 		_, err := bp.parseNetCache()
 		if !errors.Is(err, io.EOF) {
 			t.Fatalf("got %v, want io.EOF", err)
@@ -237,8 +248,7 @@ func (r *trailingErrorReader) Read(p []byte) (int, error) {
 func TestReadPreservesFinalNonEOFError(t *testing.T) {
 	errReadChecksum := errors.New("stream checksum failed")
 	body := emptyBody(t)
-	src := &mockSource{reader: &trailingErrorReader{data: body, err: errReadChecksum}}
-	if _, err := NewBodyParser(src).Parse(); !errors.Is(err, errReadChecksum) {
+	if _, err := newBodyParser(CRCValidationAlways).parse(&trailingErrorReader{data: body, err: errReadChecksum}); !errors.Is(err, errReadChecksum) {
 		t.Fatalf("got %v, want errors.Is(err, %v)", err, errReadChecksum)
 	}
 }

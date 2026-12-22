@@ -133,7 +133,10 @@ func (decoder *networkDecoder) readStructuredAttribute(name string) (interface{}
 	case "TAGame.Team_TA:LogoData":
 		value = rocket.LogoData{LogoID: bits.uint32(), SwapColors: bits.boolean()}
 	default:
-		return nil, fmt.Errorf("unsupported attribute %q", name)
+		return nil, sentinelError{
+			sentinel: rocket.ErrUnsupportedAttribute,
+			msg:      fmt.Sprintf("unsupported attribute %q", name),
+		}
 	}
 	if bits.err != nil {
 		return nil, bits.err

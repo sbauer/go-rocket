@@ -83,7 +83,10 @@ func (decoder *networkDecoder) productValue(bits *attributeBits, index int32) in
 		"TAGame.ProductAttribute_UnlockMethod_TA":
 		return nil
 	default:
-		bits.err = fmt.Errorf("unsupported product attribute %q (object %d)", name, index)
+		bits.err = sentinelError{
+			sentinel: rocket.ErrUnsupportedAttribute,
+			msg:      fmt.Sprintf("unsupported product attribute %q (object %d)", name, index),
+		}
 		return nil
 	}
 }

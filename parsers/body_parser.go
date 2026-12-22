@@ -3,17 +3,14 @@ package parsers
 import (
 	"bytes"
 	"encoding/binary"
-	"errors"
 	"fmt"
 	"io"
 
 	"github.com/sbauer/go-rocket"
-	"github.com/sbauer/go-rocket/source"
 )
 
-type BodyParser struct {
+type bodyParser struct {
 	reader          io.Reader
-	dataSource      source.Source
 	crcValidation   CRCValidationMode
 	maxBodyBytes    int64
 	maxNetworkBytes int64
@@ -21,7 +18,7 @@ type BodyParser struct {
 	data            []byte
 }
 
-type BodyParserResult struct {
+type bodyParserResult struct {
 	levels       []string
 	keyframes    []*rocket.Keyframe
 	networkData  []byte
@@ -34,31 +31,11 @@ type BodyParserResult struct {
 	netCache     []*rocket.ClassNetCache
 }
 
-func NewBodyParser(dataSource source.Source) *BodyParser {
-	if dataSource == nil {
-		return nil
-	}
-
-	return &BodyParser{dataSource: dataSource}
+func newBodyParser(crcValidation CRCValidationMode) *bodyParser {
+	return &bodyParser{crcValidation: crcValidation}
 }
 
-func (parser *BodyParser) Parse() (*BodyParserResult, error) {
-	if parser == nil || parser.dataSource == nil {
-		return nil, errors.New("source is nil")
-	}
-
-	if err := parser.dataSource.Error(); err != nil {
-		return nil, err
-	}
-
-	reader := parser.dataSource.Reader()
-	if reader == nil {
-		return nil, errors.New("source reader is nil")
-	}
-	return parser.parse(reader)
-}
-
-func (parser *BodyParser) parse(reader io.Reader) (result *BodyParserResult, parseErr error) {
+func (parser *bodyParser) parse(reader io.Reader) (result *bodyParserResult, parseErr error) {
 	if err := parser.initializeBuffer(reader); err != nil {
 		return nil, err
 	}
@@ -125,7 +102,7 @@ func (parser *BodyParser) parse(reader io.Reader) (result *BodyParserResult, par
 		return nil, fmt.Errorf("network cache: %w", err)
 	}
 
-	result = &BodyParserResult{
+	result = &bodyParserResult{
 		levels:       levels,
 		keyframes:    keyframes,
 		networkData:  networkBuffer,
@@ -141,7 +118,7 @@ func (parser *BodyParser) parse(reader io.Reader) (result *BodyParserResult, par
 	return result, nil
 }
 
-func (bp *BodyParser) parseTickmarks() ([]*rocket.Tickmark, error) {
+func (bp *bodyParser) parseTickmarks() ([]*rocket.Tickmark, error) {
 	tickmarkSize, err := readCount(bp.reader)
 
 	if err != nil {
@@ -167,7 +144,7 @@ func (bp *BodyParser) parseTickmarks() ([]*rocket.Tickmark, error) {
 	return tickmarks, nil
 }
 
-func (bp *BodyParser) parseDebugInfo() ([]*rocket.DebugData, error) {
+func (bp *bodyParser) parseDebugInfo() ([]*rocket.DebugData, error) {
 	debugInfoSize, err := readCount(bp.reader)
 
 	if err != nil {
@@ -198,7 +175,7 @@ func (bp *BodyParser) parseDebugInfo() ([]*rocket.DebugData, error) {
 	return debugData, nil
 }
 
-func (bodyParser *BodyParser) parseNetworkData() ([]byte, error) {
+func (bodyParser *bodyParser) parseNetworkData() ([]byte, error) {
 	networkSize, err := readCount(bodyParser.reader)
 	if err != nil {
 		return nil, err
@@ -210,7 +187,7 @@ func (bodyParser *BodyParser) parseNetworkData() ([]byte, error) {
 	return read(bodyParser.reader, int64(networkSize))
 }
 
-func (bodyParser *BodyParser) parseKeyFrames() ([]*rocket.Keyframe, error) {
+func (bodyParser *bodyParser) parseKeyFrames() ([]*rocket.Keyframe, error) {
 	keyframeSize, err := readCount(bodyParser.reader)
 
 	if err != nil {
@@ -241,7 +218,7 @@ func (bodyParser *BodyParser) parseKeyFrames() ([]*rocket.Keyframe, error) {
 	return keyframes, nil
 }
 
-func (bodyParser *BodyParser) parseClassIndices() ([]*rocket.ClassIndex, error) {
+func (bodyParser *bodyParser) parseClassIndices() ([]*rocket.ClassIndex, error) {
 	count, err := readCount(bodyParser.reader)
 	if err != nil {
 		return nil, err
@@ -262,7 +239,7 @@ func (bodyParser *BodyParser) parseClassIndices() ([]*rocket.ClassIndex, error) 
 	return indices, nil
 }
 
-func (bodyParser *BodyParser) parseNetCache() ([]*rocket.ClassNetCache, error) {
+func (bodyParser *bodyParser) parseNetCache() ([]*rocket.ClassNetCache, error) {
 	count, err := readCount(bodyParser.reader)
 	if err != nil {
 		return nil, err
@@ -300,7 +277,7 @@ func (bodyParser *BodyParser) parseNetCache() ([]*rocket.ClassNetCache, error) {
 	return cache, nil
 }
 
-func (bodyParser *BodyParser) initializeBuffer(reader io.Reader) error {
+func (bodyParser *bodyParser) initializeBuffer(reader io.Reader) error {
 	size, err := readCount(reader)
 	if err != nil {
 		return fmt.Errorf("body size: %w", err)

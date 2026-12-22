@@ -42,9 +42,9 @@ func main() {
 }
 ```
 
-For an in-memory replay, use
-`parsers.ParseWithOptions(source.FromBytes(data), options)` with
-`github.com/sbauer/go-rocket/source`.
+For an in-memory replay or stream, use `parsers.ParseBytes(data, options)` or
+`parsers.ParseReader(reader, options)` (the legacy `source.Source` entrypoints
+`parsers.Parse` and `parsers.ParseWithOptions` also remain available).
 
 To decode network frames, use `parsers.ParseWithOptions` with
 `parsers.ParseOptions{DecodeNetwork: true}`, or decode an already-parsed
