@@ -829,6 +829,7 @@ func TestBuildCarriedBallMovesWithCar(t *testing.T) {
 	type frame struct {
 		time   float32
 		actors []rocket.ActorReplication
+		cut    bool // Whether the recording skips to this frame.
 	}
 	type actors = []rocket.ActorReplication
 	for _, tt := range []struct {
@@ -840,69 +841,80 @@ func TestBuildCarriedBallMovesWithCar(t *testing.T) {
 		{
 			// The car needed only half of the recorded time for its second sample.
 			"released", []frame{
-				{0, actors{at(ball, 200, 0), at(car, 0, 2200)}},
-				{0.2, actors{attach(component), at(car, 200, 2200)}},
-				{0.3, actors{at(car, 400, 2200)}},
-				{0.4, actors{release, at(car, 600, 2200), at(ball, 650, 2200)}},
-				{0.5, actors{at(car, 800, 2200), at(ball, 850, 2200)}},
+				{time: 0, actors: actors{at(ball, 200, 0), at(car, 0, 2200)}},
+				{time: 0.2, actors: actors{attach(component), at(car, 200, 2200)}},
+				{time: 0.3, actors: actors{at(car, 400, 2200)}},
+				{time: 0.4, actors: actors{release, at(car, 600, 2200), at(ball, 650, 2200)}},
+				{time: 0.5, actors: actors{at(car, 800, 2200), at(ball, 850, 2200)}},
 			}, []int{200, 200, 400, 650, 850}, [][3]int{{car, 1, 1}, {car, 2, 2}},
 		},
 		{
 			"held until the end", []frame{
-				{0, actors{at(ball, 200, 0), at(car, 0, 2200)}},
-				{0.2, actors{attach(component), at(car, 200, 2200)}},
-				{0.3, actors{at(car, 400, 2200)}},
+				{time: 0, actors: actors{at(ball, 200, 0), at(car, 0, 2200)}},
+				{time: 0.2, actors: actors{attach(component), at(car, 200, 2200)}},
+				{time: 0.3, actors: actors{at(car, 400, 2200)}},
 			}, []int{200, 200, 400}, [][3]int{{car, 1, 1}, {car, 2, 2}},
 		},
 		{
 			// The first car needed longer than recorded for its second sample, so
 			// that comes after the first sample of the second car.
 			"handed to another car", []frame{
-				{0, actors{attach(component), at(car, 0, 2000)}},
-				{0.1, actors{at(car, 400, 2000)}},
-				{0.12, actors{attach(second), at(other, 400, 2000)}},
-				{0.3, actors{at(other, 760, 2000)}},
-				{0.4, actors{at(other, 960, 2000)}},
+				{time: 0, actors: actors{attach(component), at(car, 0, 2000)}},
+				{time: 0.1, actors: actors{at(car, 400, 2000)}},
+				{time: 0.12, actors: actors{attach(second), at(other, 400, 2000)}},
+				{time: 0.3, actors: actors{at(other, 760, 2000)}},
+				{time: 0.4, actors: actors{at(other, 960, 2000)}},
 			}, []int{0, 400, 760, 960}, [][3]int{{car, 0, 0}, {car, 1, 1}, {other, 1, 2}, {other, 2, 3}},
 		},
 		{
 			// The second car stands still, so its only sample is too early.
 			"handed to a standing car", []frame{
-				{0, actors{attach(component), at(car, 0, 2000)}},
-				{0.1, actors{at(car, 400, 2000)}},
-				{0.12, actors{attach(second), at(other, 520, 0)}},
-				{0.3, nil},
-				{0.4, nil},
+				{time: 0, actors: actors{attach(component), at(car, 0, 2000)}},
+				{time: 0.1, actors: actors{at(car, 400, 2000)}},
+				{time: 0.12, actors: actors{attach(second), at(other, 520, 0)}},
+				{time: 0.3},
+				{time: 0.4},
 			}, []int{0, 400, 520}, [][3]int{{car, 0, 0}, {car, 1, 1}},
 		},
 		{
 			// The car sent its position before it got the ball.
 			"taken by a standing car", []frame{
-				{0, actors{at(ball, 650, 900), at(car, 500, 0)}},
-				{0.1, nil},
-				{0.2, actors{attach(component)}},
-				{0.3, nil},
-				{0.9, actors{at(car, 600, 1000)}},
-				{1, actors{at(car, 700, 1000)}},
+				{time: 0, actors: actors{at(ball, 650, 900), at(car, 500, 0)}},
+				{time: 0.1},
+				{time: 0.2, actors: actors{attach(component)}},
+				{time: 0.3},
+				{time: 0.9, actors: actors{at(car, 600, 1000)}},
+				{time: 1, actors: actors{at(car, 700, 1000)}},
 			}, []int{650, 500, 600, 700}, [][3]int{{car, 1, 2}, {car, 2, 3}},
 		},
 		{
 			// The car's last sample is from before the pickup, but its corrected
 			// time is after it.
 			"taken just after the last sample", []frame{
-				{0, actors{at(ball, 650, 0), at(car, 0, 2000)}},
-				{0.1, actors{at(car, 400, 2000)}},
-				{0.12, actors{attach(component)}},
-				{0.4, nil},
+				{time: 0, actors: actors{at(ball, 650, 0), at(car, 0, 2000)}},
+				{time: 0.1, actors: actors{at(car, 400, 2000)}},
+				{time: 0.12, actors: actors{attach(component)}},
+				{time: 0.4},
 			}, []int{650, 400}, [][3]int{{car, 1, 1}},
+		},
+		{
+			// The update after the cut belongs to another track.
+			"taken just before a cut", []frame{
+				{time: 0, actors: actors{at(ball, 350, 0), at(car, 0, 2000)}},
+				{time: 0.1, actors: actors{at(car, 200, 2000)}},
+				{time: 0.12, actors: actors{attach(component)}},
+				{time: 0.4},
+				{time: 10.4, actors: actors{at(car, 900, 2000)}, cut: true},
+				{time: 10.5, actors: actors{at(car, 1100, 2000)}},
+			}, []int{350, 200}, nil,
 		},
 		{
 			// The car reaches its last carried position after the ball is gone.
 			"ball explodes", []frame{
-				{0, actors{attach(component), at(car, 0, 2000)}},
-				{0.1, actors{at(car, 400, 2000)}},
-				{0.12, actors{update(ball, explosion, nil), at(car, 440, 2000)}},
-				{0.4, actors{at(car, 1000, 2000)}},
+				{time: 0, actors: actors{attach(component), at(car, 0, 2000)}},
+				{time: 0.1, actors: actors{at(car, 400, 2000)}},
+				{time: 0.12, actors: actors{update(ball, explosion, nil), at(car, 440, 2000)}},
+				{time: 0.4, actors: actors{at(car, 1000, 2000)}},
 			}, []int{0, 400}, [][3]int{{car, 0, 0}, {car, 1, 1}},
 		},
 	} {
@@ -910,7 +922,11 @@ func TestBuildCarriedBallMovesWithCar(t *testing.T) {
 			replay := &rocket.Replay{Objects: objects}
 			var previous float32
 			for _, f := range tt.frames {
-				replay.Frames = append(replay.Frames, rocket.NetworkFrame{Time: f.time, Delta: f.time - previous, Actors: f.actors})
+				delta := f.time - previous
+				if f.cut {
+					delta = 0
+				}
+				replay.Frames = append(replay.Frames, rocket.NetworkFrame{Time: f.time, Delta: delta, Actors: f.actors})
 				previous = f.time
 			}
 			var start actors

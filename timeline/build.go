@@ -161,10 +161,30 @@ type movement struct {
 	times   []int
 }
 
-// moves reports whether a car leaves the place of a sample before its next one.
-func (m movement) moves(i int) bool {
+// moves reports whether a car leaves the place of a sample before the next one
+// in the same track.
+func (m movement) moves(i int, clock *frameClock) bool {
+	if i+1 == len(m.times) || clock.segments[m.samples[i].Frame] != clock.segments[m.samples[i+1].Frame] {
+		return false
+	}
 	velocity := m.samples[i].LinearVelocity
-	return i+1 < len(m.times) && velocity != nil && *velocity != (rocket.Vector3f{})
+	return velocity != nil && *velocity != (rocket.Vector3f{})
+}
+
+// splitCarries splits carries at cuts, as tracks are.
+func splitCarries(carries []carry, clock *frameClock) []carry {
+	var parts []carry
+	for _, whole := range carries {
+		for start := whole.start; start <= whole.end; {
+			end := clock.segmentEnd(start)
+			if end > whole.end {
+				end = whole.end
+			}
+			parts = append(parts, carry{start, end, whole.car})
+			start = end + 1
+		}
+	}
+	return parts
 }
 
 // addCarries moves a ball along with the cars that carry it. The game sends no
@@ -185,10 +205,10 @@ func addCarries(ball []rocket.PositionSample, carries []carry, carriers map[*act
 	}
 	merged := append([]rocket.PositionSample{}, ball...)
 	last := 0
-	for _, carry := range carries {
+	for _, carry := range splitCarries(carries, clock) {
 		car := carriers[carry.car]
 		var kept []rocket.PositionSample
-		before := -1 // The last sample of the car before those that are kept.
+		before := -1 // The last sample in the same track before those that are kept.
 		for i, at := range car.times {
 			sample := car.samples[i]
 			if sample.Frame > carry.end {
@@ -197,7 +217,7 @@ func addCarries(ball []rocket.PositionSample, carries []carry, carriers map[*act
 			if sample.Frame >= carry.start && !sent[sample.Frame] && at >= last {
 				kept = append(kept, sample)
 				carried[sample.Frame] = at
-			} else if len(kept) == 0 {
+			} else if len(kept) == 0 && clock.segments[sample.Frame] == clock.segments[carry.start] {
 				before = i
 			}
 		}
@@ -207,13 +227,13 @@ func addCarries(ball []rocket.PositionSample, carries []carry, carriers map[*act
 			start++
 		}
 		free := !sent[start] && (len(kept) == 0 || kept[0].Frame > start)
-		if free && before >= 0 && clock.segments[car.samples[before].Frame] == clock.segments[start] {
+		if free && before >= 0 {
 			at, from := car.times[before], clock.ms(start)
 			if from < last {
 				from = last
 			}
 			reached := at >= from
-			if !reached && !car.moves(before) {
+			if !reached && !car.moves(before, clock) {
 				at, reached = from, true
 			}
 			if reached && (len(kept) == 0 || at < carried[kept[0].Frame]) {
