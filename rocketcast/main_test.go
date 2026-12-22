@@ -144,6 +144,11 @@ func TestRun(t *testing.T) {
 			code: 1, stderr: "replay contains no movement data",
 		},
 		{name: "same file", args: []string{"-o", "copy.replay", "copy.replay"}, code: 1, stderr: "overwrite the replay"},
+		{
+			// Some systems reject this name for the same file because of its length.
+			name: "same file by a long name", args: []string{"-o", strings.Repeat("./", 2500) + "copy.replay", "copy.replay"},
+			code: 1, stderr: "copy.replay",
+		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			directory := t.TempDir()

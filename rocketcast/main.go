@@ -77,6 +77,9 @@ func convert(input, output, title string) error {
 // existing file keeps its content.
 func replaceFile(name string, write func(io.Writer) error) (err error) {
 	previous, err := os.Stat(name)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err // The file can exist, and could even be the replay.
+	}
 	exists := err == nil
 	if exists {
 		// This fails for directories and for files that must not be changed.
