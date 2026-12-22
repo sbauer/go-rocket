@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"os"
 	"strings"
 	"unicode/utf16"
 	"unicode/utf8"
@@ -73,26 +74,32 @@ func Parse(dataSource source.Source) (*rocket.Replay, error) {
 }
 
 // ParseFile parses a replay from a file using the supplied options.
+// The file is streamed directly so section size limits stop reads before
+// buffering rejected sections.
 func ParseFile(fileName string, options ParseOptions) (*rocket.Replay, error) {
-	return ParseWithOptions(source.FromFile(fileName), options)
+	if err := validateParseOptions(options); err != nil {
+		return nil, err
+	}
+	file, err := os.Open(fileName)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	parser := &Parser{
+		crcValidation:    options.CRCValidation,
+		decodeNetwork:    options.DecodeNetwork,
+		networkErrorMode: options.NetworkErrorMode,
+		maxHeaderBytes:   options.MaxHeaderBytes,
+		maxBodyBytes:     options.MaxBodyBytes,
+		maxNetworkBytes:  options.MaxNetworkBytes,
+	}
+	return parser.parseFile(file)
 }
 
 // ParseWithOptions processes a replay file using the supplied options.
 func ParseWithOptions(dataSource source.Source, options ParseOptions) (*rocket.Replay, error) {
-	if options.CRCValidation > CRCValidationOnParseError {
-		return nil, fmt.Errorf("invalid CRC validation mode: %d", options.CRCValidation)
-	}
-	if options.NetworkErrorMode > NetworkErrorBestEffort {
-		return nil, fmt.Errorf("invalid network error mode: %d", options.NetworkErrorMode)
-	}
-	if options.MaxHeaderBytes < 0 {
-		return nil, fmt.Errorf("negative MaxHeaderBytes: %d", options.MaxHeaderBytes)
-	}
-	if options.MaxBodyBytes < 0 {
-		return nil, fmt.Errorf("negative MaxBodyBytes: %d", options.MaxBodyBytes)
-	}
-	if options.MaxNetworkBytes < 0 {
-		return nil, fmt.Errorf("negative MaxNetworkBytes: %d", options.MaxNetworkBytes)
+	if err := validateParseOptions(options); err != nil {
+		return nil, err
 	}
 	if dataSource == nil {
 		return nil, errors.New("source is nil")
@@ -117,6 +124,25 @@ func ParseWithOptions(dataSource source.Source, options ParseOptions) (*rocket.R
 		maxNetworkBytes:  options.MaxNetworkBytes,
 	}
 	return parser.parseFile(reader)
+}
+
+func validateParseOptions(options ParseOptions) error {
+	if options.CRCValidation > CRCValidationOnParseError {
+		return fmt.Errorf("invalid CRC validation mode: %d", options.CRCValidation)
+	}
+	if options.NetworkErrorMode > NetworkErrorBestEffort {
+		return fmt.Errorf("invalid network error mode: %d", options.NetworkErrorMode)
+	}
+	if options.MaxHeaderBytes < 0 {
+		return fmt.Errorf("negative MaxHeaderBytes: %d", options.MaxHeaderBytes)
+	}
+	if options.MaxBodyBytes < 0 {
+		return fmt.Errorf("negative MaxBodyBytes: %d", options.MaxBodyBytes)
+	}
+	if options.MaxNetworkBytes < 0 {
+		return fmt.Errorf("negative MaxNetworkBytes: %d", options.MaxNetworkBytes)
+	}
+	return nil
 }
 
 func (parser *Parser) parseFile(reader io.Reader) (*rocket.Replay, error) {
@@ -196,10 +222,12 @@ func (parser *Parser) headerCRCErrorOnParseFailure(expected uint32, data []byte,
 }
 
 func (parser *Parser) parseBody(reader io.Reader, replay *rocket.Replay) error {
-	bodyParser := NewBodyParser(parser.dataSource)
-	bodyParser.crcValidation = parser.crcValidation
-	bodyParser.maxBodyBytes = parser.maxBodyBytes
-	bodyParser.maxNetworkBytes = parser.maxNetworkBytes
+	bodyParser := &BodyParser{
+		dataSource:      parser.dataSource,
+		crcValidation:   parser.crcValidation,
+		maxBodyBytes:    parser.maxBodyBytes,
+		maxNetworkBytes: parser.maxNetworkBytes,
+	}
 	result, err := bodyParser.parse(reader)
 
 	if err != nil {

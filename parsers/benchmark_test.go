@@ -1,7 +1,12 @@
 package parsers
 
 import (
+	"bytes"
+	"encoding/binary"
+	"io"
+	"math"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -81,6 +86,68 @@ func TestParseSizeLimits(t *testing.T) {
 				t.Fatal("expected non-nil replay")
 			}
 		})
+	}
+
+	t.Run("ParseFile streams and rejects oversized header without reading full file", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "oversized.replay")
+		// Write only the 4-byte header size claiming 10 MiB; if ParseFile tried to
+		// buffer the file or read the header, it would read past byte 4 or fail differently.
+		var prefix [4]byte
+		binary.LittleEndian.PutUint32(prefix[:], 10<<20)
+		if err := os.WriteFile(path, prefix[:], 0600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := ParseFile(path, ParseOptions{MaxHeaderBytes: 1024}); err == nil || !strings.Contains(err.Error(), "header size") {
+			t.Fatalf("got %v, want header size limit error", err)
+		}
+		if _, err := ParseFile("../samples/first.replay", ParseOptions{MaxHeaderBytes: 1}); err == nil || !strings.Contains(err.Error(), "header size") {
+			t.Fatalf("got %v, want header size limit error on first.replay", err)
+		}
+	})
+
+	t.Run("streaming reader stops before reading rejected section", func(t *testing.T) {
+		counting := &countingReader{r: bytes.NewReader(data)}
+		parser := &Parser{maxHeaderBytes: 1}
+		if _, err := parser.parseFile(counting); err == nil || !strings.Contains(err.Error(), "header size") {
+			t.Fatalf("got %v, want header size limit error", err)
+		}
+		if counting.n != 4 {
+			t.Fatalf("read %d bytes before rejecting header, want 4", counting.n)
+		}
+	})
+}
+
+type countingReader struct {
+	r io.Reader
+	n int
+}
+
+func (c *countingReader) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	c.n += n
+	return n, err
+}
+
+func Test32BitSafeBoundsHelpers(t *testing.T) {
+	// 256 MiB and 257 MiB would wrap len*8 negative on 32-bit int.
+	const size256MiB = 256 << 20
+	const size257MiB = 257 << 20
+
+	if got := initialFrameCapacity(1, size256MiB); got != 1 {
+		t.Fatalf("initialFrameCapacity(1, 256MiB) = %d, want 1", got)
+	}
+	wantMax := int(uint64(size256MiB) * 8 / 65)
+	if got := initialFrameCapacity(math.MaxInt32, size256MiB); got != wantMax {
+		t.Fatalf("initialFrameCapacity(MaxInt32, 256MiB) = %d, want %d", got, wantMax)
+	}
+	if got := remainingWholeBytes(size257MiB, 0, 0); got != size257MiB {
+		t.Fatalf("remainingWholeBytes(257MiB, 0, 0) = %d, want %d", got, size257MiB)
+	}
+	if got := remainingWholeBytes(size257MiB, 0, 1); got != size257MiB-1 {
+		t.Fatalf("remainingWholeBytes(257MiB, 0, 1) = %d, want %d", got, size257MiB-1)
+	}
+	if got := remainingWholeBytes(16, 16, 0); got != 0 {
+		t.Fatalf("remainingWholeBytes(16, 16, 0) = %d, want 0", got)
 	}
 }
 

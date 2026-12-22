@@ -214,8 +214,19 @@ func (reader bitByteReader) Len() int {
 	return ((len(reader.reader.data)-reader.reader.byteOffset)*8 - int(reader.reader.bitOffset)) / 8
 }
 
+func remainingWholeBytes(dataLen, byteOffset int, bitOffset uint8) int {
+	if byteOffset >= dataLen {
+		return 0
+	}
+	rem := dataLen - byteOffset
+	if bitOffset != 0 {
+		rem--
+	}
+	return rem
+}
+
 func (reader *bitReader) readBytes(count int) ([]byte, error) {
-	if count > reader.remainingBits()/8 {
+	if count < 0 || count > remainingWholeBytes(len(reader.data), reader.byteOffset, reader.bitOffset) {
 		return nil, io.ErrUnexpectedEOF
 	}
 	data := make([]byte, count)
