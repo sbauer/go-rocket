@@ -26,3 +26,41 @@ jobs:
         run: go test -count=1 -v ./...
       - name: Run go vet
         run: go vet ./...
+
+  boxcars-corpus:
+    name: Boxcars corpus
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      BOXCARS_COMMIT: 2aaaf5489f9f4d9fcff7ed75934ca05a718db2f0
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: stable
+      - name: Set Boxcars corpus directory
+        shell: bash
+        run: echo "BOXCARS_CORPUS_DIR=$RUNNER_TEMP/boxcars-corpus" >> "$GITHUB_ENV"
+      - name: Cache Boxcars corpus
+        id: boxcars-cache
+        uses: actions/cache@v6
+        with:
+          path: ${{ env.BOXCARS_CORPUS_DIR }}
+          key: boxcars-corpus-${{ env.BOXCARS_COMMIT }}
+      - name: Fetch Boxcars corpus
+        if: steps.boxcars-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          tmp="${BOXCARS_CORPUS_DIR}.tmp"
+          rm -rf "$tmp" "$BOXCARS_CORPUS_DIR"
+          mkdir -p "$tmp"
+          git -C "$tmp" init
+          git -C "$tmp" remote add origin https://github.com/nickbabcock/boxcars.git
+          git -C "$tmp" sparse-checkout set --cone assets/replays/good tests/snapshots
+          git -C "$tmp" fetch --depth=1 --filter=blob:none origin "$BOXCARS_COMMIT"
+          git -C "$tmp" checkout FETCH_HEAD
+          rm -rf "$tmp/.git"
+          mv "$tmp" "$BOXCARS_CORPUS_DIR"
+      - name: Run Boxcars corpus test
+        run: go test -race -count=1 -v ./parsers -run '^TestBoxcarsCorpus$'
