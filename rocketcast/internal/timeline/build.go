@@ -48,12 +48,17 @@ func Build(replay *rocket.Replay) (*Timeline, error) {
 		timeline.Phases[i].Time = clock.ms(timeline.Phases[i].Time)
 	}
 
+	movements := make(map[*actor][]rocket.PositionSample)
+	for _, trajectory := range trajectories {
+		movements[s.tracked[trajectoryKey{trajectory.ActorID, trajectory.Instance}]] = trajectory.Samples
+	}
 	players := newRoster(timeline)
 	for _, trajectory := range trajectories {
 		current := s.tracked[trajectoryKey{trajectory.ActorID, trajectory.Instance}]
 		if current == nil {
 			return nil, fmt.Errorf("actor %d instance %d has no lifetime", trajectory.ActorID, trajectory.Instance)
 		}
+		trajectory.Samples = addCarries(trajectory.Samples, s.carries[current], movements)
 		tracks := buildTracks(trajectory, current.end, clock)
 		if len(tracks) == 0 {
 			continue
@@ -134,6 +139,28 @@ func identity(player *actor) string {
 		return ""
 	}
 	return fmt.Sprintf("%d/%v/%d", id.SystemID, id.RemoteID, id.LocalID)
+}
+
+// addCarries moves a ball along with the cars that carry it. The game sends no
+// positions for the ball then.
+func addCarries(ball []rocket.PositionSample, carries []carry, movements map[*actor][]rocket.PositionSample) []rocket.PositionSample {
+	if len(carries) == 0 {
+		return ball
+	}
+	sent := make(map[int]bool)
+	for _, sample := range ball {
+		sent[sample.Frame] = true
+	}
+	merged := append([]rocket.PositionSample{}, ball...)
+	for _, carry := range carries {
+		for _, sample := range movements[carry.car] {
+			if sample.Frame >= carry.start && sample.Frame <= carry.end && !sent[sample.Frame] {
+				merged = append(merged, sample)
+			}
+		}
+	}
+	sort.SliceStable(merged, func(i, j int) bool { return merged[i].Frame < merged[j].Frame })
+	return merged
 }
 
 // buildTracks splits a trajectory at cuts and quantizes it. Samples after the

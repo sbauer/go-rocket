@@ -68,6 +68,11 @@ type (
 		car   int32
 		state int
 	}
+	// carry is a period in which a ball is attached to a car.
+	carry struct {
+		start, end int // The first and last frame.
+		car        *actor
+	}
 )
 
 // scan holds everything read from a replay's frames, by frame number.
@@ -89,7 +94,9 @@ type scan struct {
 	boost     []boostChange
 	pickups   []pickup
 	demos     []demolition
+	carries   map[*actor][]carry // By ball.
 
+	carrying     map[*actor]*actor // The balls that components hold.
 	changedBoost []*actor
 	activeBoost  []*actor          // Components of visible cars that are in scan.boost.
 	latestBoost  map[*actor]*actor // The last reported component of each player.
@@ -110,6 +117,7 @@ func newScan(replay *rocket.Replay) *scan {
 		replay: replay, live: make(map[int32]*actor), instances: make(map[int32]int),
 		tracked: make(map[trajectoryKey]*actor), drivers: make(map[*actor]*actor),
 		stats: make(map[*actor][]statChange), latestBoost: make(map[*actor]*actor),
+		carries: make(map[*actor][]carry), carrying: make(map[*actor]*actor),
 	}
 }
 
@@ -133,6 +141,7 @@ func scanFrames(replay *rocket.Replay) *scan {
 		}
 		s.link()
 		s.reportBoost(frame)
+		s.reportCarries(frame)
 	}
 	s.markRefills()
 	s.endBoost(last)
@@ -257,6 +266,57 @@ func (s *scan) reportBoost(frame int) {
 		component.amountSent = false
 	}
 	s.changedBoost = waiting
+}
+
+// carryBall records that a component attached a ball to its car, or let go of it
+// if ball is nil.
+func (s *scan) carryBall(component, ball *actor) {
+	delete(s.carrying, component)
+	if ball == nil {
+		return
+	}
+	for other, held := range s.carrying {
+		if held == ball {
+			delete(s.carrying, other)
+		}
+	}
+	s.carrying[component] = ball
+}
+
+// onlyBall returns the visible ball, or nil if there is none or more than one.
+func (s *scan) onlyBall() *actor {
+	var only *actor
+	for _, ball := range s.live {
+		if ball.spawn.Kind != rocket.TrajectoryKindBall || ball.hidden {
+			continue
+		}
+		if only != nil {
+			return nil
+		}
+		only = ball
+	}
+	return only
+}
+
+// reportCarries runs after each frame, because a component's car can arrive
+// after the ball.
+func (s *scan) reportCarries(frame int) {
+	for component, ball := range s.carrying {
+		if component.removed || ball.hidden {
+			delete(s.carrying, component)
+			continue
+		}
+		car := s.live[component.vehicle]
+		if car == nil || car.hidden {
+			continue
+		}
+		carries := s.carries[ball]
+		if n := len(carries); n > 0 && carries[n-1].car == car && carries[n-1].end == frame-1 {
+			carries[n-1].end = frame
+		} else {
+			s.carries[ball] = append(carries, carry{frame, frame, car})
+		}
+	}
 }
 
 // pickUp records that a car took a boost pad. Keyframes repeat the state of
@@ -410,6 +470,23 @@ func (s *scan) update(frame int, id int32, current *actor, attribute string, val
 	case "TAGame.VehiclePickup_TA:NewReplicatedPickupData":
 		if data, ok := value.(rocket.PickupNew); ok {
 			s.pickUp(frame, current, data.Instigator, int(data.PickedUp))
+		}
+
+	case "TAGame.SpecialPickup_Football_TA:WeldedBall":
+		if target, ok := value.(rocket.ActiveActor); ok {
+			var ball *actor
+			if target.Active {
+				ball = s.live[target.ActorID]
+			}
+			s.carryBall(current, ball)
+		}
+	case "TAGame.SpecialPickup_Rugby_TA:bBallWelded":
+		if welded, ok := value.(bool); ok {
+			var ball *actor
+			if welded {
+				ball = s.onlyBall()
+			}
+			s.carryBall(current, ball)
 		}
 
 	case "TAGame.Ball_TA:ReplicatedExplosionData", "TAGame.Ball_TA:ReplicatedExplosionDataExtended":
