@@ -196,6 +196,29 @@ func TestMatchDataDerivedResults(t *testing.T) {
 			},
 			score0: int32Pointer(2), score1: int32Pointer(1), winner: int32Pointer(1),
 		},
+		{
+			name: "omitted team 1 zero score inferred when Goals absent and team 0 > 0",
+			properties: map[string]*rocket.Property{
+				"Team0Score": {Type: "IntProperty", Value: int32(3)},
+			},
+			score0: int32Pointer(3), score1: int32Pointer(0), winner: int32Pointer(0),
+			score1Deriv: true, winDeriv: true,
+		},
+		{
+			name: "omitted team 0 zero score inferred when Goals absent and team 1 > 0",
+			properties: map[string]*rocket.Property{
+				"Team1Score": {Type: "IntProperty", Value: int32(2)},
+			},
+			score0: int32Pointer(0), score1: int32Pointer(2), winner: int32Pointer(1),
+			score0Deriv: true, winDeriv: true,
+		},
+		{
+			name: "explicit zero score without Goals does not infer opponent score",
+			properties: map[string]*rocket.Property{
+				"Team0Score": {Type: "IntProperty", Value: int32(0)},
+			},
+			score0: int32Pointer(0),
+		},
 	}
 
 	for _, tt := range tests {
@@ -289,7 +312,8 @@ func TestMatchDataSupportsReplayFixtures(t *testing.T) {
 		"first", "second", "third",
 		"boxcars/no-frames", "boxcars/07e9", "boxcars/7083", "boxcars/d52eb",
 		"boxcars/9a2cd", "boxcars/0ca5", "boxcars/3cdd", "boxcars/dropshot_rumble",
-		"boxcars/heatseeker", "boxcars/MaxNumJumps", "boxcars/ClearedHonorDuel",
+		"boxcars/heatseeker", "boxcars/2974", "boxcars/9065", "boxcars/beach_ball",
+		"boxcars/b62e", "boxcars/6796", "boxcars/MaxNumJumps", "boxcars/ClearedHonorDuel",
 	} {
 		t.Run(name, func(t *testing.T) {
 			replay, err := parsers.Parse(source.FromFile("samples/" + name + ".replay"))
@@ -301,6 +325,278 @@ func TestMatchDataSupportsReplayFixtures(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestMatchDataExtendedHeaderFields(t *testing.T) {
+	t.Run("all extended fields populated", func(t *testing.T) {
+		replay := &rocket.Replay{
+			Properties: map[string]*rocket.Property{
+				"Id":                 {Type: "StrProperty", Value: "ABC123"},
+				"ReplayName":         {Type: "StrProperty", Value: "OT Winner"},
+				"BuildVersion":       {Type: "StrProperty", Value: "261031.63733.533021"},
+				"MatchGUID":          {Type: "StrProperty", Value: "GUID-UPPER"},
+				"PlayerName":         {Type: "StrProperty", Value: "Alice"},
+				"PrimaryPlayerTeam":  {Type: "IntProperty", Value: int32(0)},
+				"NumFrames":          {Type: "IntProperty", Value: int32(1500)},
+				"RecordFPS":          {Type: "FloatProperty", Value: float32(30)},
+				"TotalSecondsPlayed": {Type: "FloatProperty", Value: float32(312.5)},
+				"MatchStartEpoch":    {Type: "QWordProperty", Value: uint64(1700000000)},
+				"bForfeit":           {Type: "BoolProperty", Value: true},
+				"Highlights": {
+					Type: "ArrayProperty",
+					Groups: []*rocket.PropertyGroup{{Properties: map[string]*rocket.Property{
+						"frame":    {Type: "IntProperty", Value: int32(42)},
+						"CarName":  {Type: "StrProperty", Value: "Car_0"},
+						"BallName": {Type: "StrProperty", Value: "Ball_0"},
+					}}},
+				},
+			},
+		}
+		match, err := replay.MatchData()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if match.ID != "ABC123" || match.ReplayName != "OT Winner" ||
+			match.BuildVersion != "261031.63733.533021" || match.MatchGUID != "GUID-UPPER" ||
+			match.PlayerName != "Alice" || !match.Forfeit {
+			t.Fatalf("unexpected header strings/forfeit: %+v", match)
+		}
+		assertOptionalInt32(t, "PrimaryPlayerTeam", match.PrimaryPlayerTeam, int32Pointer(0))
+		assertOptionalInt32(t, "NumFrames", match.NumFrames, int32Pointer(1500))
+		if match.RecordFPS == nil || *match.RecordFPS != 30 {
+			t.Fatalf("RecordFPS = %v, want 30", match.RecordFPS)
+		}
+		if match.TotalSecondsPlayed == nil || *match.TotalSecondsPlayed != 312.5 {
+			t.Fatalf("TotalSecondsPlayed = %v, want 312.5", match.TotalSecondsPlayed)
+		}
+		if match.MatchStartEpoch == nil || *match.MatchStartEpoch != 1700000000 {
+			t.Fatalf("MatchStartEpoch = %v, want 1700000000", match.MatchStartEpoch)
+		}
+		if len(match.Highlights) != 1 || match.Highlights[0].Frame != 42 {
+			t.Fatalf("Highlights fallback failed: %+v", match.Highlights)
+		}
+	})
+
+	t.Run("MatchGuid alternate spelling", func(t *testing.T) {
+		replay := &rocket.Replay{
+			Properties: map[string]*rocket.Property{
+				"MatchGuid": {Type: "StrProperty", Value: "GUID-MIXED"},
+			},
+		}
+		match, err := replay.MatchData()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if match.MatchGUID != "GUID-MIXED" {
+			t.Fatalf("MatchGUID = %q, want %q", match.MatchGUID, "GUID-MIXED")
+		}
+	})
+
+	t.Run("real fixture extended fields", func(t *testing.T) {
+		replay, err := parsers.Parse(source.FromFile("samples/first.replay"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		match, err := replay.MatchData()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if match.ID == "" || match.BuildVersion == "" || match.NumFrames == nil || *match.NumFrames != 1477 ||
+			match.RecordFPS == nil || *match.RecordFPS <= 0 {
+			t.Fatalf("unexpected extended fields on first.replay: %+v", match)
+		}
+	})
+}
+
+func TestNormalizePlatform(t *testing.T) {
+	tests := []struct {
+		raw  string
+		want string
+	}{
+		{"OnlinePlatform|OnlinePlatform_Steam", "Steam"},
+		{"OnlinePlatform|OnlinePlatform_PS4", "PS4"},
+		{"OnlinePlatform|OnlinePlatform_Dingo", "Dingo"},
+		{"OnlinePlatform|OnlinePlatform_NNX", "NNX"},
+		{"OnlinePlatform|OnlinePlatform_Epic", "Epic"},
+		{"OnlinePlatform|OnlinePlatform_QQ", "QQ"},
+		{"OnlinePlatform|OnlinePlatform_Unknown", "Unknown"},
+		{"OnlinePlatform_Steam", "Steam"},
+		{"OnlinePlatform_PS4", "PS4"},
+		{"", ""},
+	}
+	for _, tt := range tests {
+		if got := rocket.NormalizePlatform(tt.raw); got != tt.want {
+			t.Errorf("NormalizePlatform(%q) = %q, want %q", tt.raw, got, tt.want)
+		}
+	}
+}
+
+func TestMatchDataPlayerIDAndValidation(t *testing.T) {
+	t.Run("PlayStation NpId and empty EpicAccountId", func(t *testing.T) {
+		replay := &rocket.Replay{
+			Properties: map[string]*rocket.Property{
+				"PlayerStats": {
+					Type: "ArrayProperty",
+					Groups: []*rocket.PropertyGroup{{
+						Properties: map[string]*rocket.Property{
+							"Name":     {Type: "StrProperty", Value: "PSPlayer"},
+							"Platform": {Type: "ByteProperty", Value: "OnlinePlatform|OnlinePlatform_PS4"},
+							"PlayerID": {
+								Type: "StructProperty",
+								Value: rocket.StructProperty{
+									Name: "UniqueNetId",
+									Fields: map[string]*rocket.Property{
+										"Platform":      {Type: "ByteProperty", Value: "OnlinePlatform|OnlinePlatform_PS4"},
+										"Uid":           {Type: "QWordProperty", Value: uint64(3115307051907973741)},
+										"EpicAccountId": {Type: "StrProperty", Value: ""},
+										"SplitscreenID": {Type: "ByteProperty", Value: uint8(1)},
+										"NpId": {
+											Type: "StructProperty",
+											Value: rocket.StructProperty{
+												Name: "SceNpId",
+												Fields: map[string]*rocket.Property{
+													"Handle": {
+														Type: "StructProperty",
+														Value: rocket.StructProperty{
+															Name: "SceNpOnlineId",
+															Fields: map[string]*rocket.Property{
+																"Data":  {Type: "QWordProperty", Value: uint64(0x69726261)},
+																"Term":  {Type: "ByteProperty", Value: uint8(0)},
+																"Dummy": {Type: "ByteProperty", Value: uint8(2)},
+															},
+														},
+													},
+													"Opt":      {Type: "QWordProperty", Value: uint64(0x34737061733162)},
+													"Reserved": {Type: "QWordProperty", Value: uint64(1)},
+												},
+											},
+										},
+									},
+								},
+							},
+						},
+					}},
+				},
+			},
+		}
+		match, err := replay.MatchData()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(match.PlayerStats) != 1 {
+			t.Fatalf("got %d players, want 1", len(match.PlayerStats))
+		}
+		p := match.PlayerStats[0]
+		if p.PlatformName != "PS4" {
+			t.Fatalf("PlatformName = %q, want PS4", p.PlatformName)
+		}
+		if p.EpicAccountID != nil {
+			t.Fatalf("empty EpicAccountId should be nil, got %q", *p.EpicAccountID)
+		}
+		if p.PlayerID == nil || p.PlayerID.PlatformName != "PS4" ||
+			p.PlayerID.UID == nil || *p.PlayerID.UID != 3115307051907973741 ||
+			p.PlayerID.EpicAccountID != nil ||
+			p.PlayerID.SplitscreenID == nil || *p.PlayerID.SplitscreenID != 1 {
+			t.Fatalf("unexpected PlayerID: %+v", p.PlayerID)
+		}
+		np := p.PlayerID.NpID
+		if np == nil || np.HandleData == nil || *np.HandleData != 0x69726261 ||
+			np.HandleTerm == nil || *np.HandleTerm != 0 ||
+			np.HandleDummy == nil || *np.HandleDummy != 2 ||
+			np.Opt == nil || *np.Opt != 0x34737061733162 ||
+			np.Reserved == nil || *np.Reserved != 1 {
+			t.Fatalf("unexpected NpID: %+v", np)
+		}
+	})
+
+	t.Run("malformed PlayerID returns errors", func(t *testing.T) {
+		tests := []struct {
+			name     string
+			playerID *rocket.Property
+			want     string
+		}{
+			{
+				name:     "nil PlayerID property",
+				playerID: nil,
+				want:     `property "PlayerID" is nil`,
+			},
+			{
+				name:     "wrong PlayerID value type",
+				playerID: &rocket.Property{Type: "IntProperty", Value: int32(5)},
+				want:     `property "PlayerID" has type int32, want StructProperty`,
+			},
+			{
+				name: "wrong Uid type",
+				playerID: &rocket.Property{
+					Type: "StructProperty",
+					Value: rocket.StructProperty{
+						Fields: map[string]*rocket.Property{
+							"Uid": {Type: "StrProperty", Value: "bad"},
+						},
+					},
+				},
+				want: `PlayerID: property "Uid"`,
+			},
+			{
+				name: "wrong NpId type",
+				playerID: &rocket.Property{
+					Type: "StructProperty",
+					Value: rocket.StructProperty{
+						Fields: map[string]*rocket.Property{
+							"NpId": {Type: "IntProperty", Value: int32(1)},
+						},
+					},
+				},
+				want: `PlayerID: property "NpId"`,
+			},
+			{
+				name: "wrong NpId Handle Data type",
+				playerID: &rocket.Property{
+					Type: "StructProperty",
+					Value: rocket.StructProperty{
+						Fields: map[string]*rocket.Property{
+							"NpId": {
+								Type: "StructProperty",
+								Value: rocket.StructProperty{
+									Fields: map[string]*rocket.Property{
+										"Handle": {
+											Type: "StructProperty",
+											Value: rocket.StructProperty{
+												Fields: map[string]*rocket.Property{
+													"Data": {Type: "StrProperty", Value: "bad"},
+												},
+											},
+										},
+									},
+								},
+							},
+						},
+					},
+				},
+				want: `PlayerID: NpId: Handle: property "Data"`,
+			},
+		}
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				replay := &rocket.Replay{
+					Properties: map[string]*rocket.Property{
+						"PlayerStats": {
+							Type: "ArrayProperty",
+							Groups: []*rocket.PropertyGroup{{
+								Properties: map[string]*rocket.Property{
+									"PlayerID": tt.playerID,
+								},
+							}},
+						},
+					},
+				}
+				_, err := replay.MatchData()
+				if err == nil || !strings.Contains(err.Error(), tt.want) {
+					t.Fatalf("got err %v, want substring %q", err, tt.want)
+				}
+			})
+		}
+	})
 }
 
 func TestMatchDataPreservesPlatformIdentifiers(t *testing.T) {
