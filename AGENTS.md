@@ -23,15 +23,17 @@ Repository-specific guidelines for working on `go-rocket`.
 - **Testing:**
   - Use the Go standard library `testing` package with table-driven subtests (`t.Run`); do not add new `stretchr/testify` usages.
   - Test both valid inputs and error/truncation/boundary cases.
-  - For bit-level network attribute tests, append a trailing sentinel `1` bit (`assertNetworkAttribute`) to verify exact bit consumption.
+  - For bit-level network attribute tests, append a trailing sentinel `1` bit (`assertNetworkAttribute`) as a cursor sanity check, and assert exact remaining bits (`remainingBits()`) when exact bit consumption must be proven even if the final payload bit is `1`.
   - Keep `go test ./...` completely offline-safe.
   - Document any added replay fixtures in `samples/boxcars/README.md` with their source commit and coverage notes (preserving `THIRD_PARTY_NOTICES` attribution).
 
 ## Pull Request & Merge Workflow
 
 - Open pull requests against `main` from focused topic branches and link the relevant issue (`Fixes #<n>`).
-- **Auto-merge after two clean reviews:** For non-draft PRs in this repository, you may automatically squash-merge (`gh pr merge <PR> --squash --delete-branch`) once **all** of the following are true:
-  1. All CI checks (`Go 1.14`, `Go stable`, `Rocketcast`) are green on the current `HEAD`.
+- **Screenshots for UX/output changes:** Include screenshots in the PR description body whenever a change affects the visual output or user experience of a tool (such as `rocketcast`).
+- **Auto-merge after two clean reviews:** For non-draft PRs in this repository, you may automatically squash-merge once **all** of the following are true for a captured `<verified-sha>`:
+  1. All CI checks (`Go 1.14`, `Go stable`, `Rocketcast`) are green on `<verified-sha>`.
   2. There are zero unresolved review threads.
-  3. The PR has at least **two clean reviews** (no bugs, issues, or requested changes) on the **latest `HEAD` commit SHA**.
+  3. The PR has at least **two clean reviews** (no bugs, issues, or requested changes) on `<verified-sha>`.
+- Pin the merge command to the verified commit SHA (`gh pr merge <PR> --squash --delete-branch --match-head-commit <verified-sha>`). If `HEAD` changes before merging, re-run the checks on the new SHA.
 - Immediately cancel any active PR event listener/monitoring once the PR is merged or closed, and clean up the local branch.
