@@ -1,6 +1,7 @@
 package rocket
 
 import (
+	"encoding/binary"
 	"fmt"
 	"strings"
 )
@@ -78,9 +79,14 @@ type PlayerID struct {
 
 // PlayStationNpID contains the nested PlayStation NpId fields from PlayerID.
 type PlayStationNpID struct {
-	HandleData  *uint64
-	HandleTerm  *uint8
-	HandleDummy *uint8
+	// Handle is the PlayStation online handle decoded from HandleData's
+	// little-endian bytes up to the first NUL byte.
+	Handle string
+	// HandleData contains all Handle.Data QWord entries in replay order.
+	HandleData []uint64
+	HandleTerm *uint8
+	// HandleDummy contains all Handle.Dummy byte entries in replay order.
+	HandleDummy []uint8
 	Opt         *uint64
 	Reserved    *uint64
 }
@@ -563,20 +569,8 @@ func parsePlayStationNpID(fields map[string]*Property) (*PlayStationNpID, error)
 	if handleStruct, ok, err := matchStruct(fields, "Handle"); err != nil {
 		return nil, err
 	} else if ok {
-		if value, ok, err := matchUint64(handleStruct.Fields, "Data"); err != nil {
+		if err := parsePlayStationHandle(handleStruct, npID); err != nil {
 			return nil, fmt.Errorf("Handle: %w", err)
-		} else if ok {
-			npID.HandleData = &value
-		}
-		if value, ok, err := matchUint8(handleStruct.Fields, "Term"); err != nil {
-			return nil, fmt.Errorf("Handle: %w", err)
-		} else if ok {
-			npID.HandleTerm = &value
-		}
-		if value, ok, err := matchUint8(handleStruct.Fields, "Dummy"); err != nil {
-			return nil, fmt.Errorf("Handle: %w", err)
-		} else if ok {
-			npID.HandleDummy = &value
 		}
 	}
 	if value, ok, err := matchUint64(fields, "Opt"); err != nil {
@@ -590,6 +584,68 @@ func parsePlayStationNpID(fields map[string]*Property) (*PlayStationNpID, error)
 		npID.Reserved = &value
 	}
 	return npID, nil
+}
+
+func parsePlayStationHandle(handleStruct StructProperty, npID *PlayStationNpID) error {
+	if len(handleStruct.OrderedFields) > 0 {
+		for _, prop := range handleStruct.OrderedFields {
+			if prop == nil {
+				continue
+			}
+			switch prop.Name {
+			case "Data":
+				value, ok := prop.Value.(uint64)
+				if !ok {
+					return fmt.Errorf("property %q has type %T, want uint64", "Data", prop.Value)
+				}
+				npID.HandleData = append(npID.HandleData, value)
+			case "Term":
+				value, ok := prop.Value.(uint8)
+				if !ok {
+					return fmt.Errorf("property %q has type %T, want uint8", "Term", prop.Value)
+				}
+				npID.HandleTerm = &value
+			case "Dummy":
+				value, ok := prop.Value.(uint8)
+				if !ok {
+					return fmt.Errorf("property %q has type %T, want uint8", "Dummy", prop.Value)
+				}
+				npID.HandleDummy = append(npID.HandleDummy, value)
+			}
+		}
+	} else {
+		if value, ok, err := matchUint64(handleStruct.Fields, "Data"); err != nil {
+			return err
+		} else if ok {
+			npID.HandleData = []uint64{value}
+		}
+		if value, ok, err := matchUint8(handleStruct.Fields, "Term"); err != nil {
+			return err
+		} else if ok {
+			npID.HandleTerm = &value
+		}
+		if value, ok, err := matchUint8(handleStruct.Fields, "Dummy"); err != nil {
+			return err
+		} else if ok {
+			npID.HandleDummy = []uint8{value}
+		}
+	}
+
+	if len(npID.HandleData) > 0 {
+		raw := make([]byte, len(npID.HandleData)*8)
+		for i, word := range npID.HandleData {
+			binary.LittleEndian.PutUint64(raw[i*8:], word)
+		}
+		end := len(raw)
+		for i, b := range raw {
+			if b == 0 {
+				end = i
+				break
+			}
+		}
+		npID.Handle = string(raw[:end])
+	}
+	return nil
 }
 
 func matchTeams(data MatchData) []Team {

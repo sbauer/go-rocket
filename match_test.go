@@ -1,6 +1,8 @@
 package rocket_test
 
 import (
+	"encoding/binary"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -432,50 +434,76 @@ func TestNormalizePlatform(t *testing.T) {
 }
 
 func TestMatchDataPlayerIDAndValidation(t *testing.T) {
-	t.Run("PlayStation NpId and empty EpicAccountId", func(t *testing.T) {
-		replay := &rocket.Replay{
-			Properties: map[string]*rocket.Property{
-				"PlayerStats": {
-					Type: "ArrayProperty",
-					Groups: []*rocket.PropertyGroup{{
-						Properties: map[string]*rocket.Property{
-							"Name":     {Type: "StrProperty", Value: "PSPlayer"},
-							"Platform": {Type: "ByteProperty", Value: "OnlinePlatform|OnlinePlatform_PS4"},
-							"PlayerID": {
-								Type: "StructProperty",
-								Value: rocket.StructProperty{
-									Name: "UniqueNetId",
-									Fields: map[string]*rocket.Property{
-										"Platform":      {Type: "ByteProperty", Value: "OnlinePlatform|OnlinePlatform_PS4"},
-										"Uid":           {Type: "QWordProperty", Value: uint64(3115307051907973741)},
-										"EpicAccountId": {Type: "StrProperty", Value: ""},
-										"SplitscreenID": {Type: "ByteProperty", Value: uint8(1)},
-										"NpId": {
-											Type: "StructProperty",
-											Value: rocket.StructProperty{
-												Name: "SceNpId",
-												Fields: map[string]*rocket.Property{
-													"Handle": {
-														Type: "StructProperty",
-														Value: rocket.StructProperty{
-															Name: "SceNpOnlineId",
-															Fields: map[string]*rocket.Property{
-																"Data":  {Type: "QWordProperty", Value: uint64(0x69726261)},
-																"Term":  {Type: "ByteProperty", Value: uint8(0)},
-																"Dummy": {Type: "ByteProperty", Value: uint8(2)},
-															},
-														},
+	t.Run("PlayStation NpId repeated Handle fields and empty EpicAccountId", func(t *testing.T) {
+		handleBytes := make([]byte, 16)
+		copy(handleBytes, "PlayStation1") // 12 chars: spans both Data QWords.
+		data0 := binary.LittleEndian.Uint64(handleBytes[0:8])
+		data1 := binary.LittleEndian.Uint64(handleBytes[8:16])
+
+		shortBytes := make([]byte, 16)
+		copy(shortBytes, "ShortPS") // 7 chars: non-zero first word, zero second word.
+		short0 := binary.LittleEndian.Uint64(shortBytes[0:8])
+		short1 := binary.LittleEndian.Uint64(shortBytes[8:16])
+
+		makePSPlayer := func(name string, w0, w1 uint64, dummies []uint8) *rocket.PropertyGroup {
+			ordered := []*rocket.Property{
+				{Name: "Data", Type: "QWordProperty", Value: w0},
+				{Name: "Data", Type: "QWordProperty", Value: w1},
+				{Name: "Term", Type: "ByteProperty", Value: uint8(0)},
+			}
+			for _, d := range dummies {
+				ordered = append(ordered, &rocket.Property{Name: "Dummy", Type: "ByteProperty", Value: d})
+			}
+			return &rocket.PropertyGroup{
+				Properties: map[string]*rocket.Property{
+					"Name":     {Type: "StrProperty", Value: name},
+					"Platform": {Type: "ByteProperty", Value: "OnlinePlatform|OnlinePlatform_PS4"},
+					"PlayerID": {
+						Type: "StructProperty",
+						Value: rocket.StructProperty{
+							Name: "UniqueNetId",
+							Fields: map[string]*rocket.Property{
+								"Platform":      {Type: "ByteProperty", Value: "OnlinePlatform|OnlinePlatform_PS4"},
+								"Uid":           {Type: "QWordProperty", Value: uint64(3115307051907973741)},
+								"EpicAccountId": {Type: "StrProperty", Value: ""},
+								"SplitscreenID": {Type: "ByteProperty", Value: uint8(1)},
+								"NpId": {
+									Type: "StructProperty",
+									Value: rocket.StructProperty{
+										Name: "SceNpId",
+										Fields: map[string]*rocket.Property{
+											"Handle": {
+												Type: "StructProperty",
+												Value: rocket.StructProperty{
+													Name: "SceNpOnlineId",
+													Fields: map[string]*rocket.Property{
+														"Data":  {Name: "Data", Type: "QWordProperty", Value: w1},
+														"Term":  {Name: "Term", Type: "ByteProperty", Value: uint8(0)},
+														"Dummy": {Name: "Dummy", Type: "ByteProperty", Value: dummies[len(dummies)-1]},
 													},
-													"Opt":      {Type: "QWordProperty", Value: uint64(0x34737061733162)},
-													"Reserved": {Type: "QWordProperty", Value: uint64(1)},
+													OrderedFields: ordered,
 												},
 											},
+											"Opt":      {Type: "QWordProperty", Value: uint64(0x34737061733162)},
+											"Reserved": {Type: "QWordProperty", Value: uint64(1)},
 										},
 									},
 								},
 							},
 						},
-					}},
+					},
+				},
+			}
+		}
+
+		replay := &rocket.Replay{
+			Properties: map[string]*rocket.Property{
+				"PlayerStats": {
+					Type: "ArrayProperty",
+					Groups: []*rocket.PropertyGroup{
+						makePSPlayer("PlayStation1", data0, data1, []uint8{1, 2, 3}),
+						makePSPlayer("ShortPS", short0, short1, []uint8{4, 5, 6}),
+					},
 				},
 			},
 		}
@@ -483,29 +511,35 @@ func TestMatchDataPlayerIDAndValidation(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(match.PlayerStats) != 1 {
-			t.Fatalf("got %d players, want 1", len(match.PlayerStats))
+		if len(match.PlayerStats) != 2 {
+			t.Fatalf("got %d players, want 2", len(match.PlayerStats))
 		}
-		p := match.PlayerStats[0]
-		if p.PlatformName != "PS4" {
-			t.Fatalf("PlatformName = %q, want PS4", p.PlatformName)
+
+		p0 := match.PlayerStats[0]
+		if p0.PlatformName != "PS4" || p0.EpicAccountID != nil {
+			t.Fatalf("unexpected platform/epic on p0: %+v", p0)
 		}
-		if p.EpicAccountID != nil {
-			t.Fatalf("empty EpicAccountId should be nil, got %q", *p.EpicAccountID)
+		if p0.PlayerID == nil || p0.PlayerID.PlatformName != "PS4" ||
+			p0.PlayerID.UID == nil || *p0.PlayerID.UID != 3115307051907973741 ||
+			p0.PlayerID.EpicAccountID != nil ||
+			p0.PlayerID.SplitscreenID == nil || *p0.PlayerID.SplitscreenID != 1 {
+			t.Fatalf("unexpected PlayerID: %+v", p0.PlayerID)
 		}
-		if p.PlayerID == nil || p.PlayerID.PlatformName != "PS4" ||
-			p.PlayerID.UID == nil || *p.PlayerID.UID != 3115307051907973741 ||
-			p.PlayerID.EpicAccountID != nil ||
-			p.PlayerID.SplitscreenID == nil || *p.PlayerID.SplitscreenID != 1 {
-			t.Fatalf("unexpected PlayerID: %+v", p.PlayerID)
+		np0 := p0.PlayerID.NpID
+		if np0 == nil || np0.Handle != "PlayStation1" ||
+			!reflect.DeepEqual(np0.HandleData, []uint64{data0, data1}) ||
+			np0.HandleTerm == nil || *np0.HandleTerm != 0 ||
+			!reflect.DeepEqual(np0.HandleDummy, []uint8{1, 2, 3}) ||
+			np0.Opt == nil || *np0.Opt != 0x34737061733162 ||
+			np0.Reserved == nil || *np0.Reserved != 1 {
+			t.Fatalf("unexpected NpID p0: %+v", np0)
 		}
-		np := p.PlayerID.NpID
-		if np == nil || np.HandleData == nil || *np.HandleData != 0x69726261 ||
-			np.HandleTerm == nil || *np.HandleTerm != 0 ||
-			np.HandleDummy == nil || *np.HandleDummy != 2 ||
-			np.Opt == nil || *np.Opt != 0x34737061733162 ||
-			np.Reserved == nil || *np.Reserved != 1 {
-			t.Fatalf("unexpected NpID: %+v", np)
+
+		np1 := match.PlayerStats[1].PlayerID.NpID
+		if np1 == nil || np1.Handle != "ShortPS" ||
+			!reflect.DeepEqual(np1.HandleData, []uint64{short0, short1}) ||
+			!reflect.DeepEqual(np1.HandleDummy, []uint8{4, 5, 6}) {
+			t.Fatalf("unexpected NpID p1 (short name with zero second word): %+v", np1)
 		}
 	})
 
