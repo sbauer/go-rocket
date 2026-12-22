@@ -5,7 +5,7 @@ It parses replay metadata and body tables, with optional gameplay frame decoding
 
 ## Installation
 
-Requires Go 1.14 or newer.
+Requires Go 1.24 or newer.
 
 ```sh
 go get github.com/sbauer/go-rocket
@@ -116,5 +116,4 @@ Run `go test ./...` to run the test suite offline, which includes the replays in
 [`samples/boxcars/README.md`](samples/boxcars/README.md). To also decode and
 verify frame counts against a local checkout of the full Boxcars replay corpus
 (`assets/replays/good/` and `tests/snapshots/`), set `BOXCARS_CORPUS_DIR=/path/to/boxcars`
-and run `go test -count=1 ./parsers -run '^TestBoxcarsCorpus$'`. With Go 1.18 or newer,
-the parser fuzz target can be run with `go test ./parsers -fuzz FuzzParseReplay`.
+and run `go test -count=1 ./parsers -run '^TestBoxcarsCorpus$'`. The parser fuzz target can be run with `go test ./parsers -fuzz FuzzParseReplay`.

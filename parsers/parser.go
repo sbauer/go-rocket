@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/ioutil"
 	"math"
 	"strings"
 	"unicode/utf16"
@@ -22,6 +21,9 @@ type Parser struct {
 	crcValidation    CRCValidationMode
 	decodeNetwork    bool
 	networkErrorMode NetworkErrorMode
+	maxHeaderBytes   int64
+	maxBodyBytes     int64
+	maxNetworkBytes  int64
 	propertyDepth    int
 }
 
@@ -49,6 +51,12 @@ type ParseOptions struct {
 	// NetworkErrorBestEffort returns the parsed replay with any complete frames decoded
 	// before the failure alongside the network error. Has no effect when DecodeNetwork is false.
 	NetworkErrorMode NetworkErrorMode
+	// MaxHeaderBytes caps the serialized header section size in bytes. Zero disables the limit.
+	MaxHeaderBytes int64
+	// MaxBodyBytes caps the serialized body section size in bytes. Zero disables the limit.
+	MaxBodyBytes int64
+	// MaxNetworkBytes caps the serialized network stream size in bytes. Zero disables the limit.
+	MaxNetworkBytes int64
 }
 
 // HeaderData is used to pull binary header data from the replay file
@@ -77,6 +85,15 @@ func ParseWithOptions(dataSource source.Source, options ParseOptions) (*rocket.R
 	if options.NetworkErrorMode > NetworkErrorBestEffort {
 		return nil, fmt.Errorf("invalid network error mode: %d", options.NetworkErrorMode)
 	}
+	if options.MaxHeaderBytes < 0 {
+		return nil, fmt.Errorf("negative MaxHeaderBytes: %d", options.MaxHeaderBytes)
+	}
+	if options.MaxBodyBytes < 0 {
+		return nil, fmt.Errorf("negative MaxBodyBytes: %d", options.MaxBodyBytes)
+	}
+	if options.MaxNetworkBytes < 0 {
+		return nil, fmt.Errorf("negative MaxNetworkBytes: %d", options.MaxNetworkBytes)
+	}
 	if dataSource == nil {
 		return nil, errors.New("source is nil")
 	}
@@ -95,6 +112,9 @@ func ParseWithOptions(dataSource source.Source, options ParseOptions) (*rocket.R
 		crcValidation:    options.CRCValidation,
 		decodeNetwork:    options.DecodeNetwork,
 		networkErrorMode: options.NetworkErrorMode,
+		maxHeaderBytes:   options.MaxHeaderBytes,
+		maxBodyBytes:     options.MaxBodyBytes,
+		maxNetworkBytes:  options.MaxNetworkBytes,
 	}
 	return parser.parseFile(reader)
 }
@@ -105,6 +125,9 @@ func (parser *Parser) parseFile(reader io.Reader) (*rocket.Replay, error) {
 	headerSize, err := readCount(reader)
 	if err != nil {
 		return nil, fmt.Errorf("header size: %w", err)
+	}
+	if parser.maxHeaderBytes > 0 && int64(headerSize) > parser.maxHeaderBytes {
+		return nil, fmt.Errorf("header size %d exceeds limit %d", headerSize, parser.maxHeaderBytes)
 	}
 
 	headerCRC, err := readUInt32(reader)
@@ -175,6 +198,8 @@ func (parser *Parser) headerCRCErrorOnParseFailure(expected uint32, data []byte,
 func (parser *Parser) parseBody(reader io.Reader, replay *rocket.Replay) error {
 	bodyParser := NewBodyParser(parser.dataSource)
 	bodyParser.crcValidation = parser.crcValidation
+	bodyParser.maxBodyBytes = parser.maxBodyBytes
+	bodyParser.maxNetworkBytes = parser.maxNetworkBytes
 	result, err := bodyParser.parse(reader)
 
 	if err != nil {
@@ -240,19 +265,17 @@ func (parser *Parser) parseProperty(reader io.Reader, replay *rocket.Replay) (*r
 		return nil, fmt.Errorf("property %q type: %w", name, typeNameError)
 	}
 
-	var (
-		length      uint32
-		unknownData uint32
-		err         error
-	)
-
-	if err := readAsType(reader, &length); err != nil {
+	// Rocket League writes a property byte size and array index here, but
+	// stored lengths are unreliable across replay versions (Boxcars likewise
+	// ignores them), so they are consumed without enforcing or skipping by size.
+	if _, err := readUInt32(reader); err != nil {
 		return nil, fmt.Errorf("property %q size: %w", name, err)
 	}
-	if err := readAsType(reader, &unknownData); err != nil {
+	if _, err := readUInt32(reader); err != nil {
 		return nil, fmt.Errorf("property %q index: %w", name, err)
 	}
 
+	var err error
 	prop := &rocket.Property{
 		Name: name,
 		Type: typeName,
@@ -307,15 +330,11 @@ func (parser *Parser) parsePropertyGroups(reader io.Reader, replay *rocket.Repla
 func (parser *Parser) parsePropertyValue(reader io.Reader, typeName string, legacy bool) (interface{}, error) {
 	switch typeName {
 	case "IntProperty":
-		var intValue int32
-		err := readAsType(reader, &intValue)
-		return intValue, err
+		return readInt32(reader)
 	case "StrProperty", "NameProperty":
 		return readString(reader)
 	case "FloatProperty":
-		var float float32
-		err := readAsType(reader, &float)
-		return float, err
+		return readFloat32(reader)
 	case "ByteProperty":
 		if legacy {
 			return readString(reader)
@@ -326,9 +345,7 @@ func (parser *Parser) parsePropertyValue(reader io.Reader, typeName string, lega
 		}
 
 		if first == "None" {
-			var value byte
-			err := readAsType(reader, &value)
-			return value, err
+			return readByte(reader)
 		}
 		if first == "OnlinePlatform_Steam" || first == "OnlinePlatform_PS4" {
 			return first, nil
@@ -342,31 +359,33 @@ func (parser *Parser) parsePropertyValue(reader io.Reader, typeName string, lega
 	case "BoolProperty":
 		if legacy {
 			var value [4]byte
-			err := readAsType(reader, &value)
-			return value[0] != 0, err
+			if _, err := io.ReadFull(reader, value[:]); err != nil {
+				return false, err
+			}
+			return value[0] != 0, nil
 		}
-		var value byte
-		err := readAsType(reader, &value)
+		value, err := readByte(reader)
 		return value != 0, err
 	case "QWordProperty":
-		var qword uint64
-		err := readAsType(reader, &qword)
-		return qword, err
+		return readUInt64(reader)
 	default:
 		return nil, errors.New("unknown property type: " + typeName)
 	}
 }
 
 func (parser *Parser) parseHeader(reader io.Reader, replay *rocket.Replay, headerInfo *HeaderData) error {
-	var netVersion uint32
+	var (
+		netVersion uint32
+		err        error
+	)
 
-	if err := readAsType(reader, &headerInfo.EngineVersion); err != nil {
+	if headerInfo.EngineVersion, err = readUInt32(reader); err != nil {
 		return err
 	}
 	if headerInfo.EngineVersion > math.MaxInt32 {
 		return fmt.Errorf("engine version out of range: %d", headerInfo.EngineVersion)
 	}
-	if err := readAsType(reader, &headerInfo.LicenseeVersion); err != nil {
+	if headerInfo.LicenseeVersion, err = readUInt32(reader); err != nil {
 		return err
 	}
 	if headerInfo.LicenseeVersion > math.MaxInt32 {
@@ -374,7 +393,7 @@ func (parser *Parser) parseHeader(reader io.Reader, replay *rocket.Replay, heade
 	}
 
 	if headerInfo.supportsNetVersion() {
-		if err := readAsType(reader, &netVersion); err != nil {
+		if netVersion, err = readUInt32(reader); err != nil {
 			return err
 		}
 		if netVersion > math.MaxInt32 {
@@ -490,6 +509,23 @@ func decodeWindows1252(data []byte) string {
 	return result.String()
 }
 
+const maxDirectReadAlloc = 64 * 1024
+
+func remainingBytes(reader io.Reader) (int, bool) {
+	switch r := reader.(type) {
+	case *bytes.Reader:
+		return r.Len(), true
+	case *bytes.Buffer:
+		return r.Len(), true
+	case *strings.Reader:
+		return r.Len(), true
+	case bitByteReader:
+		return r.Len(), true
+	default:
+		return 0, false
+	}
+}
+
 func read(reader io.Reader, numberOfBytes int64) ([]byte, error) {
 	if numberOfBytes < 0 {
 		return nil, fmt.Errorf("negative byte count: %d", numberOfBytes)
@@ -497,11 +533,31 @@ func read(reader io.Reader, numberOfBytes int64) ([]byte, error) {
 	if numberOfBytes > int64(int(^uint(0)>>1)) {
 		return nil, fmt.Errorf("byte count too large: %d", numberOfBytes)
 	}
-	if remaining, ok := reader.(interface{ Len() int }); ok && int64(remaining.Len()) < numberOfBytes {
-		return nil, io.ErrUnexpectedEOF
+	if remaining, ok := remainingBytes(reader); ok {
+		if int64(remaining) < numberOfBytes {
+			return nil, io.ErrUnexpectedEOF
+		}
+		data := make([]byte, numberOfBytes)
+		if _, err := io.ReadFull(reader, data); err != nil {
+			if err == io.EOF {
+				return nil, io.ErrUnexpectedEOF
+			}
+			return nil, err
+		}
+		return data, nil
+	}
+	if numberOfBytes <= maxDirectReadAlloc {
+		data := make([]byte, numberOfBytes)
+		if _, err := io.ReadFull(reader, data); err != nil {
+			if err == io.EOF {
+				return nil, io.ErrUnexpectedEOF
+			}
+			return nil, err
+		}
+		return data, nil
 	}
 
-	data, err := ioutil.ReadAll(io.LimitReader(reader, numberOfBytes))
+	data, err := io.ReadAll(io.LimitReader(reader, numberOfBytes))
 	if err != nil {
 		return nil, err
 	}
@@ -512,8 +568,12 @@ func read(reader io.Reader, numberOfBytes int64) ([]byte, error) {
 	return data, nil
 }
 
-func readAsType(reader io.Reader, interfaceType interface{}) error {
-	return binary.Read(reader, binary.LittleEndian, interfaceType)
+func readByte(reader io.Reader) (byte, error) {
+	var buf [1]byte
+	if _, err := io.ReadFull(reader, buf[:]); err != nil {
+		return 0, err
+	}
+	return buf[0], nil
 }
 
 func readCount(reader io.Reader) (int32, error) {
@@ -528,30 +588,32 @@ func readCount(reader io.Reader) (int32, error) {
 }
 
 func readInt32(reader io.Reader) (int32, error) {
-	var (
-		data int32
-	)
-	error := readAsType(reader, &data)
-
-	return data, error
+	value, err := readUInt32(reader)
+	return int32(value), err
 }
 
 func readUInt32(reader io.Reader) (uint32, error) {
-	var (
-		data uint32
-	)
-	error := readAsType(reader, &data)
+	var buf [4]byte
+	if _, err := io.ReadFull(reader, buf[:]); err != nil {
+		return 0, err
+	}
+	return binary.LittleEndian.Uint32(buf[:]), nil
+}
 
-	return data, error
+func readUInt64(reader io.Reader) (uint64, error) {
+	var buf [8]byte
+	if _, err := io.ReadFull(reader, buf[:]); err != nil {
+		return 0, err
+	}
+	return binary.LittleEndian.Uint64(buf[:]), nil
 }
 
 func readFloat32(reader io.Reader) (float32, error) {
-	var (
-		data float32
-	)
-	error := readAsType(reader, &data)
-
-	return data, error
+	bits, err := readUInt32(reader)
+	if err != nil {
+		return 0, err
+	}
+	return math.Float32frombits(bits), nil
 }
 
 func parseStringList(reader io.Reader) ([]string, error) {

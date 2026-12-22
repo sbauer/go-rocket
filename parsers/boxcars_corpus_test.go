@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io/ioutil"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -56,7 +55,7 @@ func evaluateBoxcarsCorpus(
 	checkReplay func(path string) (int, error),
 ) (problems []string, passed int, total int, err error) {
 	replaysDir := filepath.Join(corpusDir, "assets", "replays", "good")
-	entries, err := ioutil.ReadDir(replaysDir)
+	entries, err := os.ReadDir(replaysDir)
 	if err != nil {
 		return nil, 0, 0, fmt.Errorf("read replays directory %q: %w", replaysDir, err)
 	}
@@ -176,7 +175,7 @@ func evaluateBoxcarsCorpus(
 }
 
 func loadBoxcarsSnapshots(snapshotsDir string) (map[string]int, error) {
-	entries, err := ioutil.ReadDir(snapshotsDir)
+	entries, err := os.ReadDir(snapshotsDir)
 	if err != nil {
 		return nil, fmt.Errorf("read snapshots directory %q: %w", snapshotsDir, err)
 	}
@@ -188,7 +187,7 @@ func loadBoxcarsSnapshots(snapshotsDir string) (map[string]int, error) {
 			continue
 		}
 		path := filepath.Join(snapshotsDir, entry.Name())
-		data, err := ioutil.ReadFile(path)
+		data, err := os.ReadFile(path)
 		if err != nil {
 			return nil, fmt.Errorf("read snapshot %q: %w", path, err)
 		}
@@ -346,31 +345,24 @@ func TestParseBoxcarsSnapshot(t *testing.T) {
 func TestEvaluateBoxcarsCorpus(t *testing.T) {
 	setupDir := func(t *testing.T, replays []string, snapshots map[string]int) string {
 		t.Helper()
-		dir, err := ioutil.TempDir("", "boxcars-corpus-test-*")
-		if err != nil {
-			t.Fatal(err)
-		}
+		dir := t.TempDir()
 		replaysDir := filepath.Join(dir, "assets", "replays", "good")
 		snapshotsDir := filepath.Join(dir, "tests", "snapshots")
 		if err := os.MkdirAll(replaysDir, 0755); err != nil {
-			os.RemoveAll(dir)
 			t.Fatal(err)
 		}
 		if err := os.MkdirAll(snapshotsDir, 0755); err != nil {
-			os.RemoveAll(dir)
 			t.Fatal(err)
 		}
 		for _, name := range replays {
-			if err := ioutil.WriteFile(filepath.Join(replaysDir, name), []byte("stub"), 0600); err != nil {
-				os.RemoveAll(dir)
+			if err := os.WriteFile(filepath.Join(replaysDir, name), []byte("stub"), 0600); err != nil {
 				t.Fatal(err)
 			}
 		}
 		for name, frames := range snapshots {
 			snap := fmt.Sprintf("---\nsource: tests/integration_tests.rs\ninput_file: assets/replays/good/%s\n---\n{\"frames\": %d}\n", name, frames)
 			snapFile := filepath.Join(snapshotsDir, "integration_tests__replay_snapshots@"+name+".snap")
-			if err := ioutil.WriteFile(snapFile, []byte(snap), 0600); err != nil {
-				os.RemoveAll(dir)
+			if err := os.WriteFile(snapFile, []byte(snap), 0600); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -500,11 +492,11 @@ func TestEvaluateBoxcarsCorpus(t *testing.T) {
 		defer os.RemoveAll(dir)
 
 		otherSnap := filepath.Join(dir, "tests", "snapshots", "bad.snap")
-		if err := ioutil.WriteFile(otherSnap, []byte("---\ninput_file: assets/replays/bad/a.replay\n---\n{\"error\": \"invalid header\"}\n"), 0600); err != nil {
+		if err := os.WriteFile(otherSnap, []byte("---\ninput_file: assets/replays/bad/a.replay\n---\n{\"error\": \"invalid header\"}\n"), 0600); err != nil {
 			t.Fatal(err)
 		}
 		noInputSnap := filepath.Join(dir, "tests", "snapshots", "unit.snap")
-		if err := ioutil.WriteFile(noInputSnap, []byte("---\nsource: tests/unit.rs\n---\nplain text output\n"), 0600); err != nil {
+		if err := os.WriteFile(noInputSnap, []byte("---\nsource: tests/unit.rs\n---\nplain text output\n"), 0600); err != nil {
 			t.Fatal(err)
 		}
 		problems, passed, total, err := evaluateBoxcarsCorpus(dir, map[string]string{}, func(string) (int, error) {
@@ -515,7 +507,7 @@ func TestEvaluateBoxcarsCorpus(t *testing.T) {
 		}
 
 		dupSnap := filepath.Join(dir, "tests", "snapshots", "duplicate.snap")
-		if err := ioutil.WriteFile(dupSnap, []byte("---\ninput_file: assets/replays/good/a.replay\n---\n{\"frames\": 10}\n"), 0600); err != nil {
+		if err := os.WriteFile(dupSnap, []byte("---\ninput_file: assets/replays/good/a.replay\n---\n{\"frames\": 10}\n"), 0600); err != nil {
 			t.Fatal(err)
 		}
 		if _, _, _, err := evaluateBoxcarsCorpus(dir, map[string]string{}, func(string) (int, error) {
@@ -530,7 +522,7 @@ func TestEvaluateBoxcarsCorpus(t *testing.T) {
 		defer os.RemoveAll(dir)
 
 		badGoodSnap := filepath.Join(dir, "tests", "snapshots", "good_missing_frames.snap")
-		if err := ioutil.WriteFile(badGoodSnap, []byte("---\ninput_file: assets/replays/good/a.replay\n---\n{\"error\": \"unexpected\"}\n"), 0600); err != nil {
+		if err := os.WriteFile(badGoodSnap, []byte("---\ninput_file: assets/replays/good/a.replay\n---\n{\"error\": \"unexpected\"}\n"), 0600); err != nil {
 			t.Fatal(err)
 		}
 		if _, _, _, err := evaluateBoxcarsCorpus(dir, map[string]string{}, func(string) (int, error) {

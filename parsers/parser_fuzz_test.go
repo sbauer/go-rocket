@@ -1,10 +1,7 @@
-//go:build go1.18
-// +build go1.18
-
 package parsers
 
 import (
-	"io/ioutil"
+	"os"
 	"testing"
 
 	"github.com/sbauer/go-rocket/source"
@@ -12,7 +9,7 @@ import (
 
 func FuzzParseReplay(f *testing.F) {
 	for _, name := range []string{"07e9", "dropshot_rumble", "no-frames"} {
-		data, err := ioutil.ReadFile("../samples/boxcars/" + name + ".replay")
+		data, err := os.ReadFile("../samples/boxcars/" + name + ".replay")
 		if err != nil {
 			f.Fatal(err)
 		}

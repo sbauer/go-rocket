@@ -135,7 +135,11 @@ func decodeNetworkWithOptions(replay *rocket.Replay, options NetworkDecodeOption
 		actors:      make(map[int32]*classAttributes),
 		maxChannels: uint64(maxChannels),
 	}
-	frames := make([]rocket.NetworkFrame, 0)
+	initialCap := int(numFrames)
+	if maxPossible := len(replay.NetworkData) * 8 / 65; initialCap > maxPossible {
+		initialCap = maxPossible
+	}
+	frames := make([]rocket.NetworkFrame, 0, initialCap)
 	for index := int32(0); index < numFrames; index++ {
 		frame, done, err := decoder.readFrame()
 		if err != nil {

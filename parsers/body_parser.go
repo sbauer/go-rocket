@@ -11,11 +11,13 @@ import (
 )
 
 type BodyParser struct {
-	reader        io.Reader
-	dataSource    source.Source
-	crcValidation CRCValidationMode
-	crc           uint32
-	data          []byte
+	reader          io.Reader
+	dataSource      source.Source
+	crcValidation   CRCValidationMode
+	maxBodyBytes    int64
+	maxNetworkBytes int64
+	crc             uint32
+	data            []byte
 }
 
 type BodyParserResult struct {
@@ -200,6 +202,9 @@ func (bodyParser *BodyParser) parseNetworkData() ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	if bodyParser.maxNetworkBytes > 0 && int64(networkSize) > bodyParser.maxNetworkBytes {
+		return nil, fmt.Errorf("network data size %d exceeds limit %d", networkSize, bodyParser.maxNetworkBytes)
+	}
 
 	return read(bodyParser.reader, int64(networkSize))
 }
@@ -264,12 +269,16 @@ func (bodyParser *BodyParser) parseNetCache() ([]*rocket.ClassNetCache, error) {
 
 	cache := make([]*rocket.ClassNetCache, 0)
 	for i := int32(0); i < count; i++ {
-		var header struct {
-			ObjectIndex int32
-			ParentID    int32
-			CacheID     int32
+		objectIndex, err := readInt32(bodyParser.reader)
+		if err != nil {
+			return nil, fmt.Errorf("cache %d: %w", i, err)
 		}
-		if err := readAsType(bodyParser.reader, &header); err != nil {
+		parentID, err := readInt32(bodyParser.reader)
+		if err != nil {
+			return nil, fmt.Errorf("cache %d: %w", i, err)
+		}
+		cacheID, err := readInt32(bodyParser.reader)
+		if err != nil {
 			return nil, fmt.Errorf("cache %d: %w", i, err)
 		}
 
@@ -278,17 +287,24 @@ func (bodyParser *BodyParser) parseNetCache() ([]*rocket.ClassNetCache, error) {
 			return nil, fmt.Errorf("cache %d property count: %w", i, err)
 		}
 		entry := &rocket.ClassNetCache{
-			ObjectIndex: header.ObjectIndex,
-			ParentID:    header.ParentID,
-			CacheID:     header.CacheID,
+			ObjectIndex: objectIndex,
+			ParentID:    parentID,
+			CacheID:     cacheID,
 			Properties:  make([]*rocket.NetCacheProperty, 0),
 		}
 		for j := int32(0); j < propertyCount; j++ {
-			property := &rocket.NetCacheProperty{}
-			if err := readAsType(bodyParser.reader, property); err != nil {
+			propObjIdx, err := readInt32(bodyParser.reader)
+			if err != nil {
 				return nil, fmt.Errorf("cache %d property %d: %w", i, j, err)
 			}
-			entry.Properties = append(entry.Properties, property)
+			streamID, err := readInt32(bodyParser.reader)
+			if err != nil {
+				return nil, fmt.Errorf("cache %d property %d: %w", i, j, err)
+			}
+			entry.Properties = append(entry.Properties, &rocket.NetCacheProperty{
+				ObjectIndex: propObjIdx,
+				StreamID:    streamID,
+			})
 		}
 		cache = append(cache, entry)
 	}
@@ -299,6 +315,9 @@ func (bodyParser *BodyParser) initializeBuffer(reader io.Reader) error {
 	size, err := readCount(reader)
 	if err != nil {
 		return fmt.Errorf("body size: %w", err)
+	}
+	if bodyParser.maxBodyBytes > 0 && int64(size) > bodyParser.maxBodyBytes {
+		return fmt.Errorf("body size %d exceeds limit %d", size, bodyParser.maxBodyBytes)
 	}
 	bodyParser.crc, err = readUInt32(reader)
 	if err != nil {

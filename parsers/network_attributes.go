@@ -215,9 +215,18 @@ func (reader bitByteReader) Len() int {
 }
 
 func (reader *bitReader) readBytes(count int) ([]byte, error) {
+	if count > reader.remainingBits()/8 {
+		return nil, io.ErrUnexpectedEOF
+	}
 	data := make([]byte, count)
-	_, err := io.ReadFull(bitByteReader{reader}, data)
-	return data, err
+	for i := range data {
+		value, err := reader.readByte()
+		if err != nil {
+			return nil, err
+		}
+		data[i] = value
+	}
+	return data, nil
 }
 
 func (reader *bitReader) readFixedText(count int) (string, error) {

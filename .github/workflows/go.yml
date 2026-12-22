@@ -13,19 +13,33 @@ jobs:
   test:
     name: Go ${{ matrix.go }}
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        go: ['1.14', 'stable']
+        go: ['1.24.x', 'stable']
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
         with:
           go-version: ${{ matrix.go }}
-      - name: Run tests
-        run: go test -count=1 -v ./...
+      - name: Check formatting
+        shell: bash
+        run: |
+          unformatted=$(gofmt -l .)
+          if [ -n "$unformatted" ]; then
+            printf 'Run gofmt on:\n%s\n' "$unformatted"
+            exit 1
+          fi
+      - name: Check module files
+        run: go mod tidy -diff
       - name: Run go vet
         run: go vet ./...
+      - name: Run tests
+        run: go test -race -count=1 -v ./...
+      - name: Fuzz smoke test
+        if: matrix.go == 'stable'
+        run: go test -fuzz='^FuzzParseReplay$' -fuzztime=5s ./parsers
 
   boxcars-corpus:
     name: Boxcars corpus
