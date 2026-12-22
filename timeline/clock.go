@@ -65,21 +65,36 @@ const (
 // the time between two samples follows from the distance between them. Samples
 // keep their order and stay within maxShift of their frames. Towards the end of
 // the track the limit shrinks, so that they do not pass it or bunch up there.
-func sampleTimes(samples []rocket.PositionSample, clock *frameClock, lastFrame int) []int {
+//
+// Carried holds the times that are already known, by frame, which never
+// decrease. They do not change, even after the end of the track, and other
+// samples make way for them.
+func sampleTimes(samples []rocket.PositionSample, carried map[int]int, clock *frameClock, lastFrame int) []int {
 	times := make([]int, len(samples))
 	end := clock.times[lastFrame]
 	var estimate float64
+	wasCarried := false
 	for i, sample := range samples {
 		recorded := clock.times[sample.Frame]
-		if i == 0 {
+		at, isCarried := carried[sample.Frame]
+		if isCarried {
+			for j := i - 1; j >= 0 && times[j] > at; j-- {
+				times[j] = at
+			}
+			estimate = float64(at) / 1000
+		} else if i == 0 {
 			estimate = recorded
 		} else {
 			step := recorded - clock.times[samples[i-1].Frame]
-			estimate += movementStep(samples[i-1], sample, step)
+			if !wasCarried { // The distance from the car says nothing about time.
+				step = movementStep(samples[i-1], sample, step)
+			}
+			estimate += step
 			estimate += (recorded - estimate) * clockPull
 			latest := recorded + math.Min(maxShift, (end-recorded)/2)
 			estimate = math.Max(recorded-maxShift, math.Min(latest, estimate))
 		}
+		wasCarried = isCarried
 		times[i] = milliseconds(estimate)
 		if i > 0 && times[i] < times[i-1] {
 			times[i] = times[i-1]

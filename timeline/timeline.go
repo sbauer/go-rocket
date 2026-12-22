@@ -1,5 +1,9 @@
-// Package timeline turns a decoded replay into the data the rocketcast player
-// needs to show a match: movement, players, match state, and events.
+// Package timeline turns a decoded replay into the data a player needs to show
+// a match: movement, players, match state, and events.
+//
+// The recorded frame times are not accurate enough for smooth movement, so the
+// times of samples are corrected by up to 0.1 seconds. Positions are only
+// rounded. A Timeline can be encoded as JSON.
 package timeline
 
 // Version identifies the payload format.
@@ -41,6 +45,9 @@ type Player struct {
 // field at that time. The game can briefly give a player two cars at a kickoff.
 //
 // Times never decrease. If several are equal, the last one applies.
+//
+// A ball that a car carries, such as in Gridiron, has the movement of the car.
+// Its last times can be after End if the car moves on.
 //
 // Positions and velocities are X, Y, Z triples in Unreal units and Unreal units
 // per second. Rotations are X, Y, Z, W quaternions multiplied by RotationScale.
