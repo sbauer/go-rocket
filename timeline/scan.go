@@ -592,7 +592,8 @@ func (s *scan) demolish(frame int, id int32, car *actor, attribute string, value
 			uncredited, victim = true, rocket.ActiveActor{Active: true, ActorID: id}
 		}
 	case rocket.DemolitionFX:
-		attacker, victim = demo.Demolition.Attacker, demo.Demolition.Victim
+		// The game can send the same demolition without the effect as well.
+		value, attacker, victim = demo.Demolition, demo.Demolition.Attacker, demo.Demolition.Victim
 	default:
 		return
 	}

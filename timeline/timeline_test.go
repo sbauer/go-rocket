@@ -1137,6 +1137,39 @@ func TestScanDemolish(t *testing.T) {
 	}
 }
 
+// Some replays send each demolition twice, with and without its effect, and
+// repeat both at keyframes.
+func TestScanDemolishWithAndWithoutEffect(t *testing.T) {
+	const attribute = "TAGame.Car_TA:ReplicatedDemolish"
+	first := rocket.Demolition{
+		Attacker: rocket.ActiveActor{Active: true, ActorID: 0}, Victim: rocket.ActiveActor{Active: true, ActorID: 1},
+		AttackerVelocity: rocket.Vector3f{X: 2200},
+	}
+	second := first
+	second.AttackerVelocity.X = 2300
+
+	s := newScan(&rocket.Replay{})
+	for id := int32(0); id < 2; id++ {
+		car := &actor{spawn: &rocket.SpawnedActor{Kind: rocket.TrajectoryKindCar}, player: noActor, end: 10}
+		s.live[id], s.drivers[car] = car, &actor{isPlayer: true}
+	}
+	car := s.live[1]
+	for _, step := range []struct {
+		frame int
+		value rocket.Demolition
+	}{{3, first}, {4, first}, {5, second}, {6, second}} {
+		s.update(step.frame, 1, car, attribute+"_CustomFX", rocket.DemolitionFX{Demolition: step.value})
+		s.update(step.frame, 1, car, attribute, step.value)
+	}
+	var frames []int
+	for _, demo := range s.demos {
+		frames = append(frames, demo.frame)
+	}
+	if want := []int{3, 5}; !reflect.DeepEqual(frames, want) {
+		t.Errorf("got demos at frames %v, want %v", frames, want)
+	}
+}
+
 func TestBuildRejectsReplaysWithoutMovement(t *testing.T) {
 	replay, err := parsers.ParseFile("../samples/first.replay", parsers.ParseOptions{})
 	if err != nil {
