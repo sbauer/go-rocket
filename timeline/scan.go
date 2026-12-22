@@ -51,7 +51,7 @@ type (
 		frame            int
 		attackerID       int32
 		by, of           *actor // The cars. The attacker's is nil until it spawns.
-		attacker, victim *actor // Their players, or nil while they are not known.
+		attacker, victim *actor // Their players, or nil while they are not linked.
 	}
 	boostChange struct {
 		frame       int
@@ -254,16 +254,15 @@ func (s *scan) link() {
 	s.openDemos = open
 }
 
-// driver returns the last known player of a car, or nil if there is none or the
-// car has a new one who is not known yet.
+// driver returns the player actor that a car is linked to, whose name can still
+// be missing, or the last known one after the link is gone. It returns nil if
+// that actor has not spawned yet.
 func (s *scan) driver(car *actor) *actor {
 	if car == nil {
 		return nil
 	}
 	if car.player != noActor {
-		if player := s.live[car.player]; player == nil || !player.isPlayer {
-			return nil
-		}
+		return s.live[car.player]
 	}
 	return s.drivers[car]
 }
