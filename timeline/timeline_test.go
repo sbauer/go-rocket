@@ -1170,6 +1170,54 @@ func TestScanDemolishWithAndWithoutEffect(t *testing.T) {
 	}
 }
 
+// The attacker's player is only known after the demolition, if at all. The game
+// then repeats the demolition without its effect.
+func TestBuildDemolitionBeforePlayerLink(t *testing.T) {
+	objects := []string{
+		"Archetypes.Car.Car_Default", "TAGame.Default__PRI_TA", "Engine.Pawn:PlayerReplicationInfo",
+		"Engine.PlayerReplicationInfo:PlayerName", "TAGame.RBActor_TA:ReplicatedRBState",
+		"TAGame.Car_TA:ReplicatedDemolish", "TAGame.Car_TA:ReplicatedDemolish_CustomFX",
+	}
+	const car, player, link, name, state, plain, effect = 0, 1, 2, 3, 4, 5, 6
+	to := func(id int32) rocket.ActiveActor { return rocket.ActiveActor{Active: true, ActorID: id} }
+	update := func(id, object int32, value interface{}) rocket.ActorReplication {
+		return rocket.ActorReplication{ActorID: id, Attributes: []rocket.AttributeUpdate{{ObjectIndex: object, Value: value}}}
+	}
+	var start []rocket.ActorReplication
+	for id := int32(1); id <= 2; id++ {
+		start = append(start,
+			rocket.ActorReplication{ActorID: id, Spawn: &rocket.SpawnedActor{ObjectIndex: car, Kind: rocket.TrajectoryKindCar}},
+			update(id, state, rocket.RigidBodyState{Rotation: rocket.Quaternion{W: 1}}),
+			rocket.ActorReplication{ActorID: 10 + id, Spawn: &rocket.SpawnedActor{ObjectIndex: player}},
+			update(10+id, name, fmt.Sprintf("player %d", id)))
+	}
+	start = append(start, update(2, link, to(12)))
+	demo := rocket.Demolition{Attacker: to(1), Victim: to(2)}
+
+	for _, tt := range []struct {
+		name   string
+		driver rocket.ActiveActor
+		want   []Demo
+	}{
+		{"known later", to(11), []Demo{{Time: 100, Attacker: 0, Victim: 1}}},
+		{"never known", rocket.ActiveActor{ActorID: -1}, []Demo{}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			timeline, err := Build(&rocket.Replay{Objects: objects, Frames: []rocket.NetworkFrame{
+				{Time: 1, Actors: start},
+				{Time: 1.1, Delta: 0.1, Actors: []rocket.ActorReplication{update(2, effect, rocket.DemolitionFX{Demolition: demo})}},
+				{Time: 1.2, Delta: 0.1, Actors: []rocket.ActorReplication{update(1, link, tt.driver), update(2, plain, demo)}},
+			}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(timeline.Demos, tt.want) {
+				t.Errorf("got demos %+v, want %+v", timeline.Demos, tt.want)
+			}
+		})
+	}
+}
+
 func TestBuildRejectsReplaysWithoutMovement(t *testing.T) {
 	replay, err := parsers.ParseFile("../samples/first.replay", parsers.ParseOptions{})
 	if err != nil {

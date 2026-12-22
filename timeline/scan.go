@@ -49,7 +49,7 @@ type (
 	teamScore  struct{ frame, team, score int }
 	demolition struct {
 		frame            int
-		attacker, victim *actor
+		attacker, victim *actor // Cars. The links to their players can arrive later.
 	}
 	boostChange struct {
 		frame       int
@@ -605,9 +605,7 @@ func (s *scan) demolish(frame int, id int32, car *actor, attribute string, value
 	if uncredited || !attacker.Active || attacker.ActorID == id {
 		return
 	}
-	s.link()
-	by, of := s.drivers[s.live[attacker.ActorID]], s.drivers[car]
-	if by != nil && of != nil {
-		s.demos = append(s.demos, demolition{frame, by, of})
+	if by := s.live[attacker.ActorID]; by != nil {
+		s.demos = append(s.demos, demolition{frame, by, car})
 	}
 }
