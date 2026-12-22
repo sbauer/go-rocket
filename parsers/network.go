@@ -1,11 +1,62 @@
 package parsers
 
 import (
+	"errors"
 	"fmt"
 	"math"
 
 	"github.com/sbauer/go-rocket"
 )
+
+// NetworkErrorMode controls how network frame decoding handles errors.
+type NetworkErrorMode uint8
+
+const (
+	// NetworkErrorStrict aborts decoding on the first network error and discards
+	// partial frames.
+	NetworkErrorStrict NetworkErrorMode = iota
+	// NetworkErrorBestEffort stops decoding at the first network error and
+	// returns any complete frames decoded before the failing frame alongside
+	// the error.
+	NetworkErrorBestEffort
+)
+
+// NetworkDecodeOptions configures standalone network frame decoding.
+type NetworkDecodeOptions struct {
+	ErrorMode NetworkErrorMode
+}
+
+// NetworkDecodeError reports a failure while decoding a replay's network stream.
+type NetworkDecodeError struct {
+	// Frame is the 0-based frame index where decoding failed, or -1 if the
+	// failure is not tied to a specific frame.
+	Frame int
+	// DecodedFrames is the number of complete frames returned alongside this
+	// error (always 0 in strict mode).
+	DecodedFrames int
+	// Err is the underlying cause.
+	Err error
+}
+
+func (e *NetworkDecodeError) Error() string {
+	if e == nil {
+		return "<nil>"
+	}
+	if e.Frame >= 0 {
+		return fmt.Sprintf("frame %d: %v", e.Frame, e.Err)
+	}
+	if e.Err == nil {
+		return "network decode error"
+	}
+	return e.Err.Error()
+}
+
+func (e *NetworkDecodeError) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.Err
+}
 
 type networkDecoder struct {
 	reader      *bitReader
@@ -15,36 +66,67 @@ type networkDecoder struct {
 	maxChannels uint64
 }
 
+// DecodeNetwork decodes network frames from an already-parsed replay using
+// strict error handling. It does not modify replay; assign the returned slice
+// to replay.Frames to use Replay.Trajectories or timeline.Build.
+func DecodeNetwork(replay *rocket.Replay) ([]rocket.NetworkFrame, error) {
+	return DecodeNetworkWithOptions(replay, NetworkDecodeOptions{})
+}
+
+// DecodeNetworkWithOptions decodes network frames from an already-parsed replay
+// using the supplied options. It does not modify replay; assign the returned
+// slice to replay.Frames to use Replay.Trajectories or timeline.Build.
+func DecodeNetworkWithOptions(replay *rocket.Replay, options NetworkDecodeOptions) ([]rocket.NetworkFrame, error) {
+	if options.ErrorMode > NetworkErrorBestEffort {
+		return nil, fmt.Errorf("invalid network error mode: %d", options.ErrorMode)
+	}
+	if replay == nil {
+		return nil, errors.New("replay is nil")
+	}
+	return decodeNetworkWithOptions(replay, options)
+}
+
 func decodeNetwork(replay *rocket.Replay) ([]rocket.NetworkFrame, error) {
+	return DecodeNetwork(replay)
+}
+
+func decodeNetworkWithOptions(replay *rocket.Replay, options NetworkDecodeOptions) ([]rocket.NetworkFrame, error) {
+	failSetup := func(err error) ([]rocket.NetworkFrame, error) {
+		return nil, &NetworkDecodeError{Frame: -1, Err: err}
+	}
 	if replay.HeaderInfo == nil {
-		return nil, fmt.Errorf("missing replay header")
+		return failSetup(fmt.Errorf("missing replay header"))
 	}
 	if _, hasNumFrames := replay.Properties["NumFrames"]; !hasNumFrames && len(replay.NetworkData) == 0 {
 		return []rocket.NetworkFrame{}, nil
 	}
 	numFrames, err := networkIntProperty(replay, "NumFrames", -1)
 	if err != nil {
-		return nil, err
+		return failSetup(err)
 	}
 	if numFrames < 0 {
-		return nil, fmt.Errorf("missing or negative NumFrames")
+		return failSetup(fmt.Errorf("missing or negative NumFrames"))
 	}
 	maxChannels, err := networkIntProperty(replay, "MaxChannels", 1023)
 	if err != nil {
-		return nil, err
+		return failSetup(err)
 	}
 	if maxChannels <= 0 {
-		return nil, fmt.Errorf("invalid MaxChannels %d", maxChannels)
+		return failSetup(fmt.Errorf("invalid MaxChannels %d", maxChannels))
 	}
+	var lengthErr error
 	if uint64(numFrames) > uint64(len(replay.NetworkData))*8/65 {
-		return nil, fmt.Errorf("NumFrames %d exceeds network data length", numFrames)
+		lengthErr = fmt.Errorf("NumFrames %d exceeds network data length", numFrames)
+		if options.ErrorMode == NetworkErrorStrict {
+			return failSetup(lengthErr)
+		}
 	}
 	if numFrames == 0 {
 		return []rocket.NetworkFrame{}, nil
 	}
 	lookup, err := newAttributeLookup(replay)
 	if err != nil {
-		return nil, fmt.Errorf("attribute lookup: %w", err)
+		return failSetup(fmt.Errorf("attribute lookup: %w", err))
 	}
 	decoder := &networkDecoder{
 		reader:      newBitReader(replay.NetworkData),
@@ -57,12 +139,29 @@ func decodeNetwork(replay *rocket.Replay) ([]rocket.NetworkFrame, error) {
 	for index := int32(0); index < numFrames; index++ {
 		frame, done, err := decoder.readFrame()
 		if err != nil {
-			return nil, fmt.Errorf("frame %d: %w", index, err)
+			if options.ErrorMode == NetworkErrorBestEffort {
+				return frames, &NetworkDecodeError{
+					Frame:         int(index),
+					DecodedFrames: len(frames),
+					Err:           err,
+				}
+			}
+			return nil, &NetworkDecodeError{
+				Frame: int(index),
+				Err:   err,
+			}
 		}
 		if done {
 			break
 		}
 		frames = append(frames, frame)
+	}
+	if lengthErr != nil {
+		return frames, &NetworkDecodeError{
+			Frame:         -1,
+			DecodedFrames: len(frames),
+			Err:           lengthErr,
+		}
 	}
 	return frames, nil
 }

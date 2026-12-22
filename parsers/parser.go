@@ -18,10 +18,11 @@ import (
 
 // Parser parses the replay file
 type Parser struct {
-	dataSource    source.Source
-	crcValidation CRCValidationMode
-	decodeNetwork bool
-	propertyDepth int
+	dataSource       source.Source
+	crcValidation    CRCValidationMode
+	decodeNetwork    bool
+	networkErrorMode NetworkErrorMode
+	propertyDepth    int
 }
 
 const maxPropertyDepth = 128
@@ -43,6 +44,11 @@ type ParseOptions struct {
 	CRCValidation CRCValidationMode
 	// DecodeNetwork decodes frames and actor replications. It is disabled by default.
 	DecodeNetwork bool
+	// NetworkErrorMode controls how errors during network frame decoding are handled.
+	// The zero value (NetworkErrorStrict) aborts parsing and returns a nil replay on error.
+	// NetworkErrorBestEffort returns the parsed replay with any complete frames decoded
+	// before the failure alongside the network error. Has no effect when DecodeNetwork is false.
+	NetworkErrorMode NetworkErrorMode
 }
 
 // HeaderData is used to pull binary header data from the replay file
@@ -68,6 +74,9 @@ func ParseWithOptions(dataSource source.Source, options ParseOptions) (*rocket.R
 	if options.CRCValidation > CRCValidationOnParseError {
 		return nil, fmt.Errorf("invalid CRC validation mode: %d", options.CRCValidation)
 	}
+	if options.NetworkErrorMode > NetworkErrorBestEffort {
+		return nil, fmt.Errorf("invalid network error mode: %d", options.NetworkErrorMode)
+	}
 	if dataSource == nil {
 		return nil, errors.New("source is nil")
 	}
@@ -82,9 +91,10 @@ func ParseWithOptions(dataSource source.Source, options ParseOptions) (*rocket.R
 	}
 
 	parser := &Parser{
-		dataSource:    dataSource,
-		crcValidation: options.CRCValidation,
-		decodeNetwork: options.DecodeNetwork,
+		dataSource:       dataSource,
+		crcValidation:    options.CRCValidation,
+		decodeNetwork:    options.DecodeNetwork,
+		networkErrorMode: options.NetworkErrorMode,
 	}
 	return parser.parseFile(reader)
 }
@@ -136,10 +146,17 @@ func (parser *Parser) parseFile(reader io.Reader) (*rocket.Replay, error) {
 	}
 
 	if parser.decodeNetwork {
-		replay.Frames, err = decodeNetwork(replay)
+		frames, err := DecodeNetworkWithOptions(replay, NetworkDecodeOptions{
+			ErrorMode: parser.networkErrorMode,
+		})
 		if err != nil {
+			if parser.networkErrorMode == NetworkErrorBestEffort {
+				replay.Frames = frames
+				return replay, fmt.Errorf("network: %w", err)
+			}
 			return nil, fmt.Errorf("network: %w", err)
 		}
+		replay.Frames = frames
 	}
 
 	return replay, nil

@@ -482,9 +482,512 @@ func TestDecodeNetworkStopsAtTrailingZeroFrame(t *testing.T) {
 	})
 }
 
+func TestDecodeNetworkStandalone(t *testing.T) {
+	t.Run("synthetic replay", func(t *testing.T) {
+		data := encodeNetworkTestReplay(t, networkTestData())
+		replay, err := Parse(source.FromBytes(data))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if replay.Frames != nil {
+			t.Fatal("default Parse should leave replay.Frames nil")
+		}
+
+		frames, err := DecodeNetwork(replay)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if replay.Frames != nil {
+			t.Fatal("DecodeNetwork should not mutate replay.Frames")
+		}
+		if len(frames) != 3 || len(frames[1].Actors) != 3 {
+			t.Fatalf("unexpected decoded frames: %+v", frames)
+		}
+
+		expected, err := ParseWithOptions(source.FromBytes(data), ParseOptions{DecodeNetwork: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(frames, expected.Frames) {
+			t.Fatalf("standalone frames differ from ParseWithOptions")
+		}
+	})
+
+	t.Run("real replay fixture", func(t *testing.T) {
+		replay, err := Parse(source.FromFile("../samples/first.replay"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if replay.Frames != nil {
+			t.Fatal("default Parse should leave replay.Frames nil")
+		}
+		if _, err := replay.Trajectories(); !errors.Is(err, rocket.ErrNetworkNotDecoded) {
+			t.Fatalf("got %v, want ErrNetworkNotDecoded before decoding", err)
+		}
+
+		frames, err := DecodeNetwork(replay)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if replay.Frames != nil {
+			t.Fatal("DecodeNetwork should not mutate replay.Frames")
+		}
+		if len(frames) == 0 {
+			t.Fatal("expected decoded frames from fixture")
+		}
+
+		replay.Frames = frames
+		trajectories, err := replay.Trajectories()
+		if err != nil {
+			t.Fatalf("Trajectories after standalone decode: %v", err)
+		}
+		if len(trajectories) == 0 {
+			t.Fatal("expected trajectories after standalone decode")
+		}
+	})
+}
+
+func TestDecodeNetworkValidation(t *testing.T) {
+	t.Run("nil replay", func(t *testing.T) {
+		frames, err := DecodeNetwork(nil)
+		if frames != nil || err == nil || !strings.Contains(err.Error(), "replay is nil") {
+			t.Fatalf("got (%v, %v), want nil replay error", frames, err)
+		}
+		var netErr *NetworkDecodeError
+		if errors.As(err, &netErr) {
+			t.Fatalf("nil replay should not return NetworkDecodeError: %T", err)
+		}
+	})
+
+	t.Run("invalid error mode in DecodeNetworkWithOptions", func(t *testing.T) {
+		replay := networkTestReplay()
+		replay.NetworkData = networkTestData()
+		frames, err := DecodeNetworkWithOptions(replay, NetworkDecodeOptions{ErrorMode: NetworkErrorMode(99)})
+		if frames != nil || err == nil || !strings.Contains(err.Error(), "invalid network error mode") {
+			t.Fatalf("got (%v, %v), want invalid mode error", frames, err)
+		}
+		var netErr *NetworkDecodeError
+		if errors.As(err, &netErr) {
+			t.Fatalf("invalid option should not return NetworkDecodeError: %T", err)
+		}
+	})
+
+	t.Run("invalid error mode in ParseWithOptions", func(t *testing.T) {
+		data := encodeNetworkTestReplay(t, networkTestData())
+		replay, err := ParseWithOptions(source.FromBytes(data), ParseOptions{
+			DecodeNetwork:    false,
+			NetworkErrorMode: NetworkErrorMode(99),
+		})
+		if replay != nil || err == nil || !strings.Contains(err.Error(), "invalid network error mode") {
+			t.Fatalf("got (%v, %v), want invalid mode error", replay, err)
+		}
+	})
+
+	t.Run("best-effort mode ignored when DecodeNetwork is false", func(t *testing.T) {
+		replay := networkTestReplay()
+		replay.NetworkData = networkTestData()
+		replay.Objects[2] = "Engine.Actor:Unsupported"
+		data := encodeReplay(t, replay)
+
+		parsed, err := ParseWithOptions(source.FromBytes(data), ParseOptions{
+			DecodeNetwork:    false,
+			NetworkErrorMode: NetworkErrorBestEffort,
+		})
+		if err != nil {
+			t.Fatalf("unexpected error when DecodeNetwork is false: %v", err)
+		}
+		if parsed == nil || parsed.Frames != nil {
+			t.Fatalf("expected nil Frames when DecodeNetwork is false, got %+v", parsed)
+		}
+	})
+
+	t.Run("NetworkDecodeError nil and default formatting", func(t *testing.T) {
+		var nilErr *NetworkDecodeError
+		if nilErr.Error() != "<nil>" || nilErr.Unwrap() != nil {
+			t.Fatalf("unexpected nil receiver behavior: %q, %v", nilErr.Error(), nilErr.Unwrap())
+		}
+		empty := &NetworkDecodeError{Frame: -1}
+		if empty.Error() != "network decode error" {
+			t.Fatalf("got %q, want %q", empty.Error(), "network decode error")
+		}
+	})
+}
+
+func unknownClassAtFrameReplay(failFrame int) *rocket.Replay {
+	replay := networkTestReplay()
+	replay.Objects = append(replay.Objects, "Game.UnknownArchetype")
+	unknownIdx := uint32(len(replay.Objects) - 1)
+
+	writer := &networkTestWriter{}
+	if failFrame == 0 {
+		writer.frame(1.0, 0.1)
+		writer.actor(3, true, true)
+		writer.spawn(5, unknownIdx)
+		writer.write(0, 1)
+		replay.Properties["NumFrames"].Value = int32(1)
+	} else {
+		writer.frame(1.0, 0.1)
+		writer.actor(3, true, true)
+		writer.spawn(5, 1)
+		writer.write(0, 1)
+
+		writer.frame(1.1, 0.1)
+		writer.actor(4, true, true)
+		writer.spawn(6, unknownIdx)
+		writer.write(0, 1)
+
+		writer.frame(1.2, 0.1)
+		writer.write(0, 1)
+		replay.Properties["NumFrames"].Value = int32(3)
+	}
+	replay.NetworkData = writer.data
+	return replay
+}
+
+func truncatedStreamReplay() *rocket.Replay {
+	writer := &networkTestWriter{}
+	writer.frame(1.0, 0.1)
+	writer.actor(3, true, true)
+	writer.spawn(5, 1)
+	writer.write(0, 1)
+
+	writer.frame(1.1, 0.1)
+	writer.write(0, 1)
+
+	// Start frame 2 and truncate mid-actor spawn.
+	writer.frame(1.2, 0.1)
+	writer.actor(4, true, true)
+
+	replay := networkTestReplay()
+	replay.Properties["NumFrames"].Value = int32(10)
+	replay.NetworkData = writer.data
+	return replay
+}
+
+func brokenNetCacheReplay() *rocket.Replay {
+	replay := networkTestReplay()
+	replay.Objects = append(replay.Objects, "Game.OrphanClass")
+	replay.NetCache = append(replay.NetCache, &rocket.ClassNetCache{
+		ObjectIndex: int32(len(replay.Objects) - 1),
+		CacheID:     99,
+		ParentID:    77,
+	})
+	replay.NetworkData = networkTestData()
+	return replay
+}
+
+func TestDecodeNetworkWithOptionsErrorModes(t *testing.T) {
+	tests := []struct {
+		name               string
+		buildReplay        func() *rocket.Replay
+		wantErrSubstr      string
+		wantErrIs          error
+		wantStrictFrame    int
+		wantBestFrame      int
+		wantBestFrames     int
+		wantBestNonNilList bool
+	}{
+		{
+			name: "unknown attribute at frame 1",
+			buildReplay: func() *rocket.Replay {
+				replay := networkTestReplay()
+				replay.NetworkData = networkTestData()
+				replay.Objects[2] = "Engine.Actor:Unsupported"
+				return replay
+			},
+			wantErrSubstr:      `unsupported attribute "Engine.Actor:Unsupported"`,
+			wantStrictFrame:    1,
+			wantBestFrame:      1,
+			wantBestFrames:     1,
+			wantBestNonNilList: true,
+		},
+		{
+			name:               "unknown class at frame 1",
+			buildReplay:        func() *rocket.Replay { return unknownClassAtFrameReplay(1) },
+			wantErrSubstr:      "has no known class",
+			wantStrictFrame:    1,
+			wantBestFrame:      1,
+			wantBestFrames:     1,
+			wantBestNonNilList: true,
+		},
+		{
+			name:               "unknown class at frame 0",
+			buildReplay:        func() *rocket.Replay { return unknownClassAtFrameReplay(0) },
+			wantErrSubstr:      "has no known class",
+			wantStrictFrame:    0,
+			wantBestFrame:      0,
+			wantBestFrames:     0,
+			wantBestNonNilList: true,
+		},
+		{
+			name:               "truncated network stream",
+			buildReplay:        truncatedStreamReplay,
+			wantErrIs:          io.ErrUnexpectedEOF,
+			wantStrictFrame:    -1,
+			wantBestFrame:      2,
+			wantBestFrames:     2,
+			wantBestNonNilList: true,
+		},
+		{
+			name:               "attribute lookup failure",
+			buildReplay:        brokenNetCacheReplay,
+			wantErrSubstr:      "attribute lookup",
+			wantStrictFrame:    -1,
+			wantBestFrame:      -1,
+			wantBestFrames:     0,
+			wantBestNonNilList: false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			strictReplay := tt.buildReplay()
+			strictFrames, strictErr := DecodeNetworkWithOptions(strictReplay, NetworkDecodeOptions{
+				ErrorMode: NetworkErrorStrict,
+			})
+			if strictFrames != nil {
+				t.Fatalf("strict mode returned frames: %+v", strictFrames)
+			}
+			if strictErr == nil {
+				t.Fatal("strict mode expected an error")
+			}
+			var strictNetErr *NetworkDecodeError
+			if !errors.As(strictErr, &strictNetErr) {
+				t.Fatalf("strict error is %T, want *NetworkDecodeError", strictErr)
+			}
+			if strictNetErr.Frame != tt.wantStrictFrame || strictNetErr.DecodedFrames != 0 {
+				t.Fatalf("strict NetworkDecodeError = %+v, want Frame=%d DecodedFrames=0", strictNetErr, tt.wantStrictFrame)
+			}
+			if tt.wantErrSubstr != "" && !strings.Contains(strictErr.Error(), tt.wantErrSubstr) {
+				t.Fatalf("strict err = %q, want substring %q", strictErr, tt.wantErrSubstr)
+			}
+			if strictReplay.Frames != nil {
+				t.Fatal("strict DecodeNetworkWithOptions mutated replay.Frames")
+			}
+
+			bestReplay := tt.buildReplay()
+			bestFrames, bestErr := DecodeNetworkWithOptions(bestReplay, NetworkDecodeOptions{
+				ErrorMode: NetworkErrorBestEffort,
+			})
+			if bestErr == nil {
+				t.Fatal("best-effort mode expected an error")
+			}
+			if tt.wantBestNonNilList && bestFrames == nil {
+				t.Fatal("best-effort mode returned nil slice, want non-nil frame slice")
+			}
+			if !tt.wantBestNonNilList && bestFrames != nil {
+				t.Fatalf("best-effort setup failure returned frames: %+v", bestFrames)
+			}
+			if len(bestFrames) != tt.wantBestFrames {
+				t.Fatalf("best-effort returned %d frames, want %d", len(bestFrames), tt.wantBestFrames)
+			}
+			var bestNetErr *NetworkDecodeError
+			if !errors.As(bestErr, &bestNetErr) {
+				t.Fatalf("best-effort error is %T, want *NetworkDecodeError", bestErr)
+			}
+			if bestNetErr.Frame != tt.wantBestFrame || bestNetErr.DecodedFrames != tt.wantBestFrames {
+				t.Fatalf("best-effort NetworkDecodeError = %+v, want Frame=%d DecodedFrames=%d",
+					bestNetErr, tt.wantBestFrame, tt.wantBestFrames)
+			}
+			if tt.wantErrSubstr != "" && !strings.Contains(bestErr.Error(), tt.wantErrSubstr) {
+				t.Fatalf("best-effort err = %q, want substring %q", bestErr, tt.wantErrSubstr)
+			}
+			if tt.wantErrIs != nil && !errors.Is(bestErr, tt.wantErrIs) {
+				t.Fatalf("best-effort err = %v, want errors.Is(%v)", bestErr, tt.wantErrIs)
+			}
+			if bestReplay.Frames != nil {
+				t.Fatal("best-effort DecodeNetworkWithOptions mutated replay.Frames")
+			}
+		})
+	}
+
+	t.Run("clean replay in best-effort mode", func(t *testing.T) {
+		replay := networkTestReplay()
+		replay.NetworkData = networkTestData()
+		frames, err := DecodeNetworkWithOptions(replay, NetworkDecodeOptions{
+			ErrorMode: NetworkErrorBestEffort,
+		})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(frames) != 3 {
+			t.Fatalf("got %d frames, want 3", len(frames))
+		}
+	})
+
+	t.Run("trailing zero padding validates frame count", func(t *testing.T) {
+		buildPadded := func(numFrames int32) *rocket.Replay {
+			writer := &networkTestWriter{}
+			writer.frame(1.0, 0.1)
+			writer.write(0, 1)
+			writer.frame(0, 0)
+			writer.write(0, 1)
+
+			replay := networkTestReplay()
+			replay.Properties["NumFrames"].Value = numFrames
+			replay.NetworkData = writer.data
+			return replay
+		}
+
+		// Valid padding: 17 bytes (136 bits) can hold 2 minimal frames, so NumFrames=2 succeeds in both modes.
+		for _, mode := range []NetworkErrorMode{NetworkErrorStrict, NetworkErrorBestEffort} {
+			frames, err := DecodeNetworkWithOptions(buildPadded(2), NetworkDecodeOptions{ErrorMode: mode})
+			if err != nil {
+				t.Fatalf("mode %d with NumFrames=2: unexpected error %v", mode, err)
+			}
+			if len(frames) != 1 || frames[0].Time != 1.0 {
+				t.Fatalf("mode %d with NumFrames=2: got %+v, want 1 frame", mode, frames)
+			}
+		}
+
+		// Impossible frame count: 17 bytes (136 bits) cannot hold 3 frames (195 bits).
+		strictFrames, strictErr := DecodeNetworkWithOptions(buildPadded(3), NetworkDecodeOptions{
+			ErrorMode: NetworkErrorStrict,
+		})
+		if strictFrames != nil || strictErr == nil || !strings.Contains(strictErr.Error(), "NumFrames 3 exceeds network data length") {
+			t.Fatalf("strict mode with NumFrames=3: got (%+v, %v)", strictFrames, strictErr)
+		}
+
+		bestFrames, bestErr := DecodeNetworkWithOptions(buildPadded(3), NetworkDecodeOptions{
+			ErrorMode: NetworkErrorBestEffort,
+		})
+		if len(bestFrames) != 1 || bestFrames[0].Time != 1.0 {
+			t.Fatalf("best-effort mode with NumFrames=3: got %+v, want 1 preserved frame", bestFrames)
+		}
+		if bestErr == nil || !strings.Contains(bestErr.Error(), "NumFrames 3 exceeds network data length") {
+			t.Fatalf("best-effort mode with NumFrames=3: got err %v, want length mismatch", bestErr)
+		}
+		var netErr *NetworkDecodeError
+		if !errors.As(bestErr, &netErr) || netErr.Frame != -1 || netErr.DecodedFrames != 1 {
+			t.Fatalf("best-effort NetworkDecodeError = %+v, want Frame=-1 DecodedFrames=1", netErr)
+		}
+	})
+}
+
+func TestParseWithOptionsBestEffortNetwork(t *testing.T) {
+	tests := []struct {
+		name          string
+		buildReplay   func() *rocket.Replay
+		wantErrSubstr string
+		wantFrame     int
+		wantDecoded   int
+		wantFramesNil bool
+		wantTrajErrIs error
+	}{
+		{
+			name: "unknown attribute preserves header body and prior frames",
+			buildReplay: func() *rocket.Replay {
+				replay := networkTestReplay()
+				replay.NetworkData = networkTestData()
+				replay.Objects[2] = "Engine.Actor:Unsupported"
+				return replay
+			},
+			wantErrSubstr: `unsupported attribute "Engine.Actor:Unsupported"`,
+			wantFrame:     1,
+			wantDecoded:   1,
+		},
+		{
+			name:          "unknown class preserves header body and prior frames",
+			buildReplay:   func() *rocket.Replay { return unknownClassAtFrameReplay(1) },
+			wantErrSubstr: "has no known class",
+			wantFrame:     1,
+			wantDecoded:   1,
+		},
+		{
+			name:          "attribute lookup failure still preserves header and body",
+			buildReplay:   brokenNetCacheReplay,
+			wantErrSubstr: "attribute lookup",
+			wantFrame:     -1,
+			wantDecoded:   0,
+			wantFramesNil: true,
+			wantTrajErrIs: rocket.ErrNetworkNotDecoded,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			sourceReplay := tt.buildReplay()
+			data := encodeReplay(t, sourceReplay)
+
+			strictReplay, strictErr := ParseWithOptions(source.FromBytes(data), ParseOptions{
+				DecodeNetwork:    true,
+				NetworkErrorMode: NetworkErrorStrict,
+			})
+			if strictReplay != nil || strictErr == nil {
+				t.Fatalf("strict mode got (%v, %v), want (nil, error)", strictReplay, strictErr)
+			}
+
+			parsed, err := ParseWithOptions(source.FromBytes(data), ParseOptions{
+				DecodeNetwork:    true,
+				NetworkErrorMode: NetworkErrorBestEffort,
+			})
+			if err == nil {
+				t.Fatal("best-effort mode expected a network error")
+			}
+			if parsed == nil {
+				t.Fatal("best-effort mode should preserve parsed replay")
+			}
+			if parsed.HeaderInfo == nil || parsed.HeaderInfo.ClassName != "Replay" {
+				t.Fatalf("header was not preserved: %+v", parsed.HeaderInfo)
+			}
+			if !bytes.Equal(parsed.NetworkData, sourceReplay.NetworkData) {
+				t.Fatal("raw NetworkData was not preserved")
+			}
+			if len(parsed.Objects) != len(sourceReplay.Objects) {
+				t.Fatalf("objects count = %d, want %d", len(parsed.Objects), len(sourceReplay.Objects))
+			}
+			if tt.wantFramesNil {
+				if parsed.Frames != nil {
+					t.Fatalf("expected nil Frames on setup failure, got %+v", parsed.Frames)
+				}
+			} else if len(parsed.Frames) != tt.wantDecoded {
+				t.Fatalf("got %d preserved frames, want %d", len(parsed.Frames), tt.wantDecoded)
+			}
+			var netErr *NetworkDecodeError
+			if !errors.As(err, &netErr) {
+				t.Fatalf("err is %T, want wrapped *NetworkDecodeError", err)
+			}
+			if netErr.Frame != tt.wantFrame || netErr.DecodedFrames != tt.wantDecoded {
+				t.Fatalf("NetworkDecodeError = %+v, want Frame=%d DecodedFrames=%d",
+					netErr, tt.wantFrame, tt.wantDecoded)
+			}
+			if !strings.Contains(err.Error(), tt.wantErrSubstr) {
+				t.Fatalf("err = %q, want substring %q", err, tt.wantErrSubstr)
+			}
+			_, trajErr := parsed.Trajectories()
+			if !errors.Is(trajErr, tt.wantTrajErrIs) {
+				t.Fatalf("Trajectories() err = %v, want %v", trajErr, tt.wantTrajErrIs)
+			}
+		})
+	}
+
+	t.Run("header CRC failure still returns nil replay in best-effort mode", func(t *testing.T) {
+		data := encodeNetworkTestReplay(t, networkTestData())
+		data[4] ^= 0xff // Corrupt header CRC.
+
+		parsed, err := ParseWithOptions(source.FromBytes(data), ParseOptions{
+			DecodeNetwork:    true,
+			NetworkErrorMode: NetworkErrorBestEffort,
+		})
+		if parsed != nil || err == nil {
+			t.Fatalf("got (%v, %v), want (nil, CRC error)", parsed, err)
+		}
+		var netErr *NetworkDecodeError
+		if errors.As(err, &netErr) {
+			t.Fatalf("header CRC failure should not wrap *NetworkDecodeError: %v", err)
+		}
+	})
+}
+
 func encodeNetworkTestReplay(t *testing.T, network []byte) []byte {
 	t.Helper()
 	replay := networkTestReplay()
+	replay.NetworkData = network
+	return encodeReplay(t, replay)
+}
+
+func encodeReplay(t *testing.T, replay *rocket.Replay) []byte {
+	t.Helper()
 	var header bytes.Buffer
 	for _, value := range []uint32{868, 28, 10} {
 		writeValue(t, &header, value)
@@ -502,8 +1005,8 @@ func encodeNetworkTestReplay(t *testing.T, network []byte) []byte {
 	var body bytes.Buffer
 	writeValue(t, &body, int32(0))
 	writeValue(t, &body, int32(0))
-	writeValue(t, &body, int32(len(network)))
-	body.Write(network)
+	writeValue(t, &body, int32(len(replay.NetworkData)))
+	body.Write(replay.NetworkData)
 	for i := 0; i < 3; i++ {
 		writeValue(t, &body, int32(0))
 	}

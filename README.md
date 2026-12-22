@@ -47,8 +47,15 @@ For an in-memory replay, use
 `github.com/sbauer/go-rocket/source`.
 
 To decode network frames, use `parsers.ParseWithOptions` with
-`parsers.ParseOptions{DecodeNetwork: true}`. This retains `Replay.NetworkData`
-and populates `Replay.Frames`; the default `Parse` skips frame decoding.
+`parsers.ParseOptions{DecodeNetwork: true}`, or decode an already-parsed
+`*rocket.Replay` later with `parsers.DecodeNetwork(replay)` (or
+`parsers.DecodeNetworkWithOptions`). This retains `Replay.NetworkData`
+and populates `Replay.Frames` (when parsed with `DecodeNetwork: true`); the
+default `Parse` skips frame decoding. Pass
+`NetworkErrorMode: parsers.NetworkErrorBestEffort` (or
+`NetworkDecodeOptions{ErrorMode: parsers.NetworkErrorBestEffort}`) to preserve
+parsed header/body data and any complete frames decoded before a network error
+alongside a `*parsers.NetworkDecodeError`.
 Attribute names can be resolved through `Replay.Objects[update.ObjectIndex]`,
 and `update.Value` contains a Go primitive or a typed value from the `rocket`
 package.
@@ -97,7 +104,9 @@ to skip checks, or `CRCValidationOnParseError` to check a section only if parsin
 
 - Network decoding supports common physics, player ID, loadout, and match
   attributes, but some classes, attributes, and version-specific formats are
-  still unsupported. Unsupported data returns an error rather than being skipped.
+  still unsupported. Strict decoding (the default) returns an error and discards
+  partial frames; `parsers.NetworkErrorBestEffort` preserves parsed replay data
+  and complete frames decoded before the failure alongside the error.
 - Some property types and replay version quirks are not supported.
 
 ## Tests
