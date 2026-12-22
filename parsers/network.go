@@ -359,14 +359,20 @@ func spawnTrajectoryForAttributes(attributes *classAttributes) (location, rotati
 			return loc, rot, nil
 		}
 	}
-	return false, false, fmt.Errorf("unknown spawn trajectory for class %q", attributes.className)
+	return false, false, sentinelError{
+		sentinel: rocket.ErrUnknownClass,
+		msg:      fmt.Sprintf("unknown spawn trajectory for class %q", attributes.className),
+	}
 }
 
 func spawnTrajectory(class string) (location, rotation bool, err error) {
 	if loc, rot, ok := knownSpawnTrajectory(class); ok {
 		return loc, rot, nil
 	}
-	return false, false, fmt.Errorf("unknown spawn trajectory for class %q", class)
+	return false, false, sentinelError{
+		sentinel: rocket.ErrUnknownClass,
+		msg:      fmt.Sprintf("unknown spawn trajectory for class %q", class),
+	}
 }
 
 func knownSpawnTrajectory(class string) (location, rotation, ok bool) {

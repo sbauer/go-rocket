@@ -371,7 +371,7 @@ func TestPropertyNameContainingNone(t *testing.T) {
 	writeValue(t, &data, int32(42))
 	writeString(t, &data, "None")
 
-	properties, _, err := (&Parser{}).parseProperties(&data, nil)
+	properties, _, err := (&replayParser{}).parseProperties(&data, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -384,7 +384,7 @@ func TestPropertyNameContainingNone(t *testing.T) {
 func TestPropertyReportsTruncatedData(t *testing.T) {
 	for _, kind := range []string{"IntProperty", "FloatProperty", "BoolProperty", "QWordProperty"} {
 		t.Run(kind, func(t *testing.T) {
-			_, err := (&Parser{}).parsePropertyValue(bytes.NewReader(nil), kind, false)
+			_, err := (&replayParser{}).parsePropertyValue(bytes.NewReader(nil), kind, false)
 			if err == nil {
 				t.Fatal("expected an error")
 			}
@@ -395,7 +395,7 @@ func TestPropertyReportsTruncatedData(t *testing.T) {
 	writeString(t, &data, "Score")
 	writeString(t, &data, "IntProperty")
 	writeValue(t, &data, uint32(4))
-	if _, err := (&Parser{}).parseProperty(&data, nil); err == nil {
+	if _, err := (&replayParser{}).parseProperty(&data, nil); err == nil {
 		t.Fatal("expected an error for the missing property index")
 	}
 }
@@ -405,7 +405,7 @@ func TestQWordPropertyPreservesUnsignedValues(t *testing.T) {
 		t.Run(strconv.FormatUint(value, 10), func(t *testing.T) {
 			var data bytes.Buffer
 			writeValue(t, &data, value)
-			got, err := (&Parser{}).parsePropertyValue(&data, "QWordProperty", false)
+			got, err := (&replayParser{}).parsePropertyValue(&data, "QWordProperty", false)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -425,7 +425,7 @@ func TestPropertyGroupReportsFirstError(t *testing.T) {
 	writeValue(t, &data, uint32(0))
 	writeString(t, &data, "None")
 
-	if _, err := (&Parser{}).parsePropertyGroups(&data, nil); err == nil {
+	if _, err := (&replayParser{}).parsePropertyGroups(&data, nil); err == nil {
 		t.Fatal("expected an error from the first group")
 	}
 }
@@ -450,7 +450,7 @@ func TestNestedStructProperties(t *testing.T) {
 	writeString(t, &data, "None")
 	writeString(t, &data, "None")
 
-	properties, _, err := (&Parser{}).parseProperties(&data, nil)
+	properties, _, err := (&replayParser{}).parseProperties(&data, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -479,10 +479,10 @@ func TestPropertyNestingLimit(t *testing.T) {
 		}
 		return &data
 	}
-	if _, _, err := (&Parser{}).parseProperties(nested(maxPropertyDepth-1), nil); err != nil {
+	if _, _, err := (&replayParser{}).parseProperties(nested(maxPropertyDepth-1), nil); err != nil {
 		t.Fatalf("maximum supported nesting: %v", err)
 	}
-	_, _, err := (&Parser{}).parseProperties(nested(maxPropertyDepth), nil)
+	_, _, err := (&replayParser{}).parseProperties(nested(maxPropertyDepth), nil)
 	if err == nil || !strings.Contains(err.Error(), "property nesting exceeds") {
 		t.Fatalf("got %v, want a nesting error", err)
 	}
@@ -509,7 +509,7 @@ func TestNestedStructRejectsTruncation(t *testing.T) {
 		"truncated field":     data.Bytes(),
 	} {
 		t.Run(name, func(t *testing.T) {
-			if _, _, err := (&Parser{}).parseProperties(bytes.NewReader(input), nil); err == nil {
+			if _, _, err := (&replayParser{}).parseProperties(bytes.NewReader(input), nil); err == nil {
 				t.Fatal("expected a truncation error")
 			}
 		})
@@ -520,7 +520,7 @@ func TestBytePropertyWithoutEnum(t *testing.T) {
 	var data bytes.Buffer
 	writeString(t, &data, "None")
 	data.WriteByte(7)
-	value, err := (&Parser{}).parsePropertyValue(&data, "ByteProperty", false)
+	value, err := (&replayParser{}).parsePropertyValue(&data, "ByteProperty", false)
 	if err != nil || value != byte(7) {
 		t.Fatalf("got %v, %v; want byte value 7", value, err)
 	}
@@ -536,7 +536,7 @@ func TestBytePropertySingleStringPlatform(t *testing.T) {
 			writeValue(t, &data, int32(42))
 			writeString(t, &data, "None")
 
-			properties, _, err := (&Parser{}).parseProperties(&data, nil)
+			properties, _, err := (&replayParser{}).parseProperties(&data, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -661,7 +661,7 @@ func TestLegacyPropertyValuesRejectTruncation(t *testing.T) {
 		{"byte string", "ByteProperty", []byte{4, 0, 0, 0, 'a', 0}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			_, err := (&Parser{}).parsePropertyValue(bytes.NewReader(tt.data), tt.kind, true)
+			_, err := (&replayParser{}).parsePropertyValue(bytes.NewReader(tt.data), tt.kind, true)
 			if !errors.Is(err, io.ErrUnexpectedEOF) {
 				t.Fatalf("got %v, want a truncation error", err)
 			}
@@ -852,7 +852,7 @@ func TestBodyParserRejectsNegativeCounts(t *testing.T) {
 			body := emptyBody(t)
 			binary.LittleEndian.PutUint32(body[8+index*4:], ^uint32(0))
 			setBodyCRC(body)
-			_, err := NewBodyParser(source.FromBytes(body)).Parse()
+			_, err := newBodyParser(CRCValidationAlways).parse(bytes.NewReader(body))
 			if err == nil || !strings.Contains(err.Error(), section) {
 				t.Fatalf("got %v, want an error in %s", err, section)
 			}
@@ -880,12 +880,117 @@ func TestBodyParserReportsTruncatedEntries(t *testing.T) {
 			}
 			body := data.Bytes()
 			setBodyCRC(body)
-			_, err := NewBodyParser(source.FromBytes(body)).Parse()
+			_, err := newBodyParser(CRCValidationAlways).parse(bytes.NewReader(body))
 			if err == nil || !strings.Contains(err.Error(), tt.section) {
 				t.Fatalf("got %v, want a truncation error in %s", err, tt.section)
 			}
 		})
 	}
+}
+
+func TestParseBytesAndParseReader(t *testing.T) {
+	data, err := ioutil.ReadFile("../samples/first.replay")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("ParseBytes", func(t *testing.T) {
+		replay, err := ParseBytes(data, ParseOptions{DecodeNetwork: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if replay.HeaderInfo == nil || len(replay.Frames) != 1477 {
+			t.Fatalf("unexpected ParseBytes result: header=%+v frames=%d", replay.HeaderInfo, len(replay.Frames))
+		}
+	})
+
+	t.Run("ParseReader streaming without Len", func(t *testing.T) {
+		type onlyReader struct{ io.Reader }
+		replay, err := ParseReader(onlyReader{bytes.NewReader(data)}, ParseOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if replay.HeaderInfo == nil || replay.HeaderInfo.ClassName != "TAGame.Replay_Soccar_TA" {
+			t.Fatalf("unexpected ParseReader header: %+v", replay.HeaderInfo)
+		}
+	})
+
+	t.Run("ParseReader nil reader", func(t *testing.T) {
+		if _, err := ParseReader(nil, ParseOptions{}); err == nil || !strings.Contains(err.Error(), "reader is nil") {
+			t.Fatalf("got %v, want nil reader error", err)
+		}
+	})
+
+	t.Run("ParseFile missing file", func(t *testing.T) {
+		if _, err := ParseFile("../samples/does-not-exist.replay", ParseOptions{}); err == nil {
+			t.Fatal("expected error for missing file")
+		}
+	})
+
+	t.Run("ParseFile invalid option before open", func(t *testing.T) {
+		if _, err := ParseFile("../samples/does-not-exist.replay", ParseOptions{CRCValidation: CRCValidationMode(99)}); err == nil ||
+			!strings.Contains(err.Error(), "invalid CRC validation mode") {
+			t.Fatalf("got %v, want invalid CRC validation mode error", err)
+		}
+	})
+}
+
+func TestSentinelAndTypedErrors(t *testing.T) {
+	t.Run("CRCMismatchError matches ErrCRCMismatch", func(t *testing.T) {
+		data, err := ioutil.ReadFile("../samples/first.replay")
+		if err != nil {
+			t.Fatal(err)
+		}
+		data[4] ^= 0xff // Corrupt header CRC.
+		_, err = ParseBytes(data, ParseOptions{CRCValidation: CRCValidationAlways})
+		if !errors.Is(err, rocket.ErrCRCMismatch) {
+			t.Fatalf("got %v, want errors.Is(ErrCRCMismatch)", err)
+		}
+		var crcErr *rocket.CRCMismatchError
+		if !errors.As(err, &crcErr) || crcErr.Section != "header" || crcErr.Stored == crcErr.Computed {
+			t.Fatalf("unexpected CRCMismatchError: %+v", crcErr)
+		}
+		var nilCRCErr *rocket.CRCMismatchError
+		if nilCRCErr.Error() != "<nil>" {
+			t.Fatalf("nil CRCMismatchError.Error() = %q", nilCRCErr.Error())
+		}
+	})
+
+	t.Run("ErrUnsupportedAttribute on network attribute", func(t *testing.T) {
+		replay := networkTestReplay()
+		replay.NetworkData = networkTestData()
+		replay.Objects[2] = "Engine.Actor:Unsupported"
+		_, err := DecodeNetwork(replay)
+		if !errors.Is(err, rocket.ErrUnsupportedAttribute) {
+			t.Fatalf("got %v, want errors.Is(ErrUnsupportedAttribute)", err)
+		}
+	})
+
+	t.Run("ErrUnsupportedAttribute on product attribute", func(t *testing.T) {
+		decoder := &networkDecoder{
+			reader: newBitReader(nil),
+			replay: &rocket.Replay{
+				HeaderInfo: &rocket.ReplayHeader{EngineVersion: 868, LicenseeVersion: 28, NetVersion: 10},
+				Objects:    []string{"TAGame.ProductAttribute_Unknown_TA"},
+			},
+		}
+		bits := &attributeBits{reader: decoder.reader}
+		decoder.productValue(bits, 0)
+		if !errors.Is(bits.err, rocket.ErrUnsupportedAttribute) {
+			t.Fatalf("got %v, want errors.Is(ErrUnsupportedAttribute)", bits.err)
+		}
+	})
+
+	t.Run("ErrUnknownClass on unknown archetype and spawn trajectory", func(t *testing.T) {
+		replay := unknownClassAtFrameReplay(1)
+		_, err := DecodeNetwork(replay)
+		if !errors.Is(err, rocket.ErrUnknownClass) {
+			t.Fatalf("got %v, want errors.Is(ErrUnknownClass)", err)
+		}
+		if _, _, err := spawnTrajectory("Unknown.Class"); !errors.Is(err, rocket.ErrUnknownClass) {
+			t.Fatalf("got %v, want errors.Is(ErrUnknownClass)", err)
+		}
+	})
 }
 
 func writeValue(t *testing.T, data *bytes.Buffer, value interface{}) {

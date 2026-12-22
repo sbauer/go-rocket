@@ -3,7 +3,6 @@ package rocket
 // Replay contains the replay data
 type Replay struct {
 	HeaderInfo        *ReplayHeader
-	Version           string
 	Properties        map[string]*Property // Last occurrence of each property name.
 	OrderedProperties []*Property          // All properties in replay order, including duplicates.
 	Levels            []string

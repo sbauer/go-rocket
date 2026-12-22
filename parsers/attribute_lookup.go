@@ -534,7 +534,10 @@ func (lookup *attributeLookup) forObject(index int32) (*classAttributes, error) 
 			return nil, fmt.Errorf("object %d %q has ambiguous class %q", index, name, candidate)
 		}
 	}
-	return nil, fmt.Errorf("object %d %q has no known class", index, name)
+	return nil, sentinelError{
+		sentinel: rocket.ErrUnknownClass,
+		msg:      fmt.Sprintf("object %d %q has no known class", index, name),
+	}
 }
 
 func (lookup *attributeLookup) forClass(name string) (*classAttributes, error) {

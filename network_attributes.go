@@ -84,6 +84,18 @@ type FlaggedByte struct {
 	Value byte
 }
 
+// UniqueID system identifiers used in UniqueID.SystemID.
+const (
+	UniqueIDSystemSplitScreen byte = 0
+	UniqueIDSystemSteam       byte = 1
+	UniqueIDSystemPlayStation byte = 2
+	UniqueIDSystemXbox        byte = 4
+	UniqueIDSystemQQ          byte = 5
+	UniqueIDSystemSwitch      byte = 6
+	UniqueIDSystemPsyNet      byte = 7
+	UniqueIDSystemEpic        byte = 11
+)
+
 // UniqueID identifies a local player and their platform-specific remote ID.
 // RemoteID is uint32 for split-screen, uint64 for Steam/Xbox/QQ, string for
 // Epic, or a PlayStationID, SwitchID, or PsyNetID for those platforms.
