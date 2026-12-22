@@ -153,6 +153,7 @@ func scanFrames(replay *rocket.Replay) *scan {
 			}
 		}
 		s.link()
+		s.dropOpenDemos()
 		s.reportBoost(frame)
 		s.reportCarries(frame)
 	}
@@ -634,4 +635,16 @@ func (s *scan) demolish(frame int, id int32, car *actor, attribute string, value
 	s.demos = append(s.demos, demo)
 	s.openDemos = append(s.openDemos, demo)
 	s.link()
+}
+
+// dropOpenDemos stops waiting for players who can no longer arrive, because
+// their car was removed or did not spawn in the frame of the demolition.
+func (s *scan) dropOpenDemos() {
+	open := s.openDemos[:0]
+	for _, demo := range s.openDemos {
+		if demo.by != nil && (demo.attacker != nil || !demo.by.removed) && (demo.victim != nil || !demo.of.removed) {
+			open = append(open, demo)
+		}
+	}
+	s.openDemos = open
 }

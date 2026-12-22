@@ -1213,24 +1213,26 @@ func TestBuildDemolitionPlayers(t *testing.T) {
 		name   string
 		frames []actors
 		want   []string
+		open   int // Demolitions that still wait for a player at the end.
 	}{
-		{"player known", []actors{join(victim, car(car1), linked), join(first, second)}, []string{"100 ann bob"}},
-		{"player known later", []actors{join(victim, car(car1)), first, join(linked, second)}, []string{"100 ann bob"}},
-		{"player never known", []actors{join(victim, car(car1)), first, second}, nil},
-		{"car spawns later in the frame", []actors{victim, join(first, car(car1), linked, second)}, []string{"100 ann bob"}},
-		{"car never spawns", []actors{victim, first, join(car(car1), linked, second)}, nil},
+		{"player known", []actors{join(victim, car(car1), linked), join(first, second)}, []string{"100 ann bob"}, 0},
+		{"player known later", []actors{join(victim, car(car1)), first, join(linked, second)}, []string{"100 ann bob"}, 0},
+		{"player never known", []actors{join(victim, car(car1)), first, second}, nil, 1},
+		{"car removed before its player is known", []actors{join(victim, car(car1)), first, deleted, second}, nil, 0},
+		{"car spawns later in the frame", []actors{victim, join(first, car(car1), linked, second)}, []string{"100 ann bob"}, 0},
+		{"car never spawns", []actors{victim, first, join(car(car1), linked, second)}, nil, 0},
 		{"car spawns and disappears in the frame", []actors{
 			victim, join(first, car(car1), linked, second, deleted), otherCar,
-		}, []string{"100 ann bob"}},
+		}, []string{"100 ann bob"}, 0},
 		{"ID reused in the frame", []actors{
 			victim, join(first, car(car1), linked, second, deleted, car(car1), handedOver), otherCar,
-		}, []string{"100 ann bob"}},
+		}, []string{"100 ann bob"}, 0},
 		{"new driver later", []actors{
 			join(victim, car(car1), linked), join(first, second), handedOver, otherCar,
-		}, []string{"100 ann bob"}},
+		}, []string{"100 ann bob"}, 0},
 		{"player and new driver in one frame", []actors{
 			join(victim, car(car1)), join(first, linked, second, handedOver), otherCar,
-		}, []string{"100 ann bob"}},
+		}, []string{"100 ann bob"}, 0},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			replay := &rocket.Replay{Objects: objects}
@@ -1247,6 +1249,9 @@ func TestBuildDemolitionPlayers(t *testing.T) {
 			}
 			if !reflect.DeepEqual(demos, tt.want) {
 				t.Errorf("got demos %q, want %q", demos, tt.want)
+			}
+			if got := len(scanFrames(replay).openDemos); got != tt.open {
+				t.Errorf("got %d demolitions that wait for a player, want %d", got, tt.open)
 			}
 		})
 	}
