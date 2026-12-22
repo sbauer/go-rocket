@@ -51,7 +51,12 @@ type (
 		frame            int
 		attackerID       int32
 		by, of           *actor // The cars. The attacker's is nil until it spawns.
-		attacker, victim *actor // Their players, or nil while they are not linked.
+		attacker, victim driver
+	}
+	// driver is who drove a car at a certain moment.
+	driver struct {
+		id     int32  // The linked player actor, or noActor.
+		player *actor // Nil until it is linked and has spawned.
 	}
 	boostChange struct {
 		frame       int
@@ -241,30 +246,30 @@ func (s *scan) link() {
 	}
 	open := s.openDemos[:0]
 	for _, demo := range s.openDemos {
-		if demo.attacker == nil {
-			demo.attacker = s.driver(demo.by)
-		}
-		if demo.victim == nil {
-			demo.victim = s.driver(demo.of)
-		}
-		if demo.attacker == nil || demo.victim == nil {
+		demo.attacker.find(s, demo.by)
+		demo.victim.find(s, demo.of)
+		if demo.attacker.player == nil || demo.victim.player == nil {
 			open = append(open, demo)
 		}
 	}
 	s.openDemos = open
 }
 
-// driver returns the player actor that a car is linked to, whose name can still
-// be missing, or the last known one after the link is gone. It returns nil if
-// that actor has not spawned yet.
-func (s *scan) driver(car *actor) *actor {
-	if car == nil {
-		return nil
+// find sets the driver to the player actor that the car is linked to, whose name
+// can still be missing, or to the last known one if the link is gone. The first
+// link counts, even if its player spawns after someone else took over the car.
+func (d *driver) find(s *scan, car *actor) {
+	if d.player != nil || car == nil {
+		return
 	}
-	if car.player != noActor {
-		return s.live[car.player]
+	if d.id == noActor {
+		d.id = car.player
 	}
-	return s.drivers[car]
+	if d.id == noActor {
+		d.player = s.drivers[car]
+	} else {
+		d.player = s.live[d.id]
+	}
 }
 
 // reportBoost records changed boost amounts. An amount can arrive before the
@@ -644,7 +649,10 @@ func (s *scan) demolish(frame int, id int32, car *actor, attribute string, value
 	if uncredited || !attacker.Active || attacker.ActorID == id {
 		return
 	}
-	demo := &demolition{frame: frame, attackerID: attacker.ActorID, by: s.live[attacker.ActorID], of: car}
+	demo := &demolition{
+		frame: frame, attackerID: attacker.ActorID, by: s.live[attacker.ActorID], of: car,
+		attacker: driver{id: noActor}, victim: driver{id: noActor},
+	}
 	s.demos = append(s.demos, demo)
 	s.openDemos = append(s.openDemos, demo)
 	s.link()
@@ -655,7 +663,8 @@ func (s *scan) demolish(frame int, id int32, car *actor, attribute string, value
 func (s *scan) dropOpenDemos() {
 	open := s.openDemos[:0]
 	for _, demo := range s.openDemos {
-		if demo.by != nil && (demo.attacker != nil || !demo.by.removed) && (demo.victim != nil || !demo.of.removed) {
+		if demo.by != nil && (demo.attacker.player != nil || !demo.by.removed) &&
+			(demo.victim.player != nil || !demo.of.removed) {
 			open = append(open, demo)
 		}
 	}

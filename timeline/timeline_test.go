@@ -1239,6 +1239,11 @@ func TestBuildDemolitionPlayers(t *testing.T) {
 			join(victim, car(car1), unnamed), join(first, second), handedOver,
 			join(actors{update(dan, name, "dan")}, car(car3), actors{update(car3, link, to(dan))}),
 		}, []string{"100 dan bob"}, 0},
+		{"driver spawns after leaving the car", []actors{
+			join(victim, car(car1)),
+			join(unnamed[1:], first, second, handedOver, unnamed[:1], actors{update(dan, name, "dan")}),
+			join(car(car3), actors{update(car3, link, to(dan))}),
+		}, []string{"100 dan bob"}, 0},
 		{"new driver leaves before it", []actors{
 			join(victim, car(car1), linked), join(unnamed, actors{{ActorID: dan, Deleted: true}}, first, second), otherCar,
 		}, []string{"100 ann bob"}, 0},
