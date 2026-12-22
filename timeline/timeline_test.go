@@ -859,6 +859,27 @@ func TestBuildCarriedBallMovesWithCar(t *testing.T) {
 			}, []int{0, 400, 760, 960}, [][3]int{{car, 0, 0}, {car, 1, 1}, {other, 1, 2}, {other, 2, 3}},
 		},
 		{
+			// The second car stands still, so its only sample is too early.
+			"handed to a standing car", []frame{
+				{0, actors{attach(component), at(car, 0, 2000)}},
+				{0.1, actors{at(car, 400, 2000)}},
+				{0.12, actors{attach(second), at(other, 520, 0)}},
+				{0.3, nil},
+				{0.4, nil},
+			}, []int{0, 400, 520}, [][3]int{{car, 0, 0}, {car, 1, 1}},
+		},
+		{
+			// The car sent its position before it got the ball.
+			"taken by a standing car", []frame{
+				{0, actors{at(ball, 650, 900), at(car, 500, 0)}},
+				{0.1, nil},
+				{0.2, actors{attach(component)}},
+				{0.3, nil},
+				{0.9, actors{at(car, 600, 1000)}},
+				{1, actors{at(car, 700, 1000)}},
+			}, []int{650, 500, 600, 700}, [][3]int{{car, 1, 2}, {car, 2, 3}},
+		},
+		{
 			// The car reaches its last carried position after the ball is gone.
 			"ball explodes", []frame{
 				{0, actors{attach(component), at(car, 0, 2000)}},
@@ -936,12 +957,16 @@ func TestAddCarries(t *testing.T) {
 		return list
 	}
 	first, second := &actor{}, &actor{}
+	clock := &frameClock{segments: make([]int, 12)}
+	for frame := range clock.segments {
+		clock.times = append(clock.times, float64(frame)/100)
+	}
 	carriers := map[*actor]movement{
 		first:  {samples(1, 0, 2, 4, 6, 8), []int{0, 20, 40, 60, 80}},
 		second: {samples(2, 1, 5, 7, 9, 11), []int{10, 50, 70, 90}}, // The last sample is not in a track.
 	}
 	ball := samples(0, 0, 1, 4, 10)
-	got, times := addCarries(ball, []carry{{2, 5, first}, {7, 11, second}}, carriers)
+	got, times := addCarries(ball, []carry{{2, 5, first}, {7, 11, second}}, carriers, clock)
 	var order []string
 	for _, sample := range got {
 		order = append(order, fmt.Sprintf("%d:%v", sample.Frame, sample.Position.X))
@@ -953,7 +978,7 @@ func TestAddCarries(t *testing.T) {
 		t.Errorf("got times %v, want %v", times, want)
 	}
 	overlapping := map[*actor]movement{first: {samples(1, 2, 3), []int{20, 60}}, second: {samples(2, 4, 5), []int{40, 70}}}
-	if _, times := addCarries(nil, []carry{{2, 3, first}, {4, 5, second}}, overlapping); !reflect.DeepEqual(times, map[int]int{2: 20, 3: 60, 5: 70}) {
+	if _, times := addCarries(nil, []carry{{2, 3, first}, {4, 5, second}}, overlapping, clock); !reflect.DeepEqual(times, map[int]int{2: 20, 3: 60, 4: 60, 5: 70}) {
 		t.Errorf("got times %v of overlapping carries", times)
 	}
 	if !reflect.DeepEqual(ball, samples(0, 0, 1, 4, 10)) {

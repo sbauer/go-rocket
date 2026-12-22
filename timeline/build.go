@@ -71,7 +71,7 @@ func Build(replay *rocket.Replay) (*Timeline, error) {
 			return nil, fmt.Errorf("actor %d instance %d has no lifetime", trajectory.ActorID, trajectory.Instance)
 		}
 		var carried map[int]int
-		trajectory.Samples, carried = addCarries(trajectory.Samples, s.carries[current], carriers)
+		trajectory.Samples, carried = addCarries(trajectory.Samples, s.carries[current], carriers, clock)
 		tracks := buildTracks(trajectory, carried, current.end, clock)
 		if len(tracks) == 0 {
 			continue
@@ -161,11 +161,27 @@ type movement struct {
 	times   []int
 }
 
+// standing returns the index of the last sample up to a time, or -1 if the car
+// is moving then.
+func (m movement) standing(at int) int {
+	i := sort.Search(len(m.times), func(i int) bool { return m.times[i] > at }) - 1
+	if i < 0 || i+1 == len(m.times) {
+		return i
+	}
+	if v := m.samples[i].LinearVelocity; v != nil && *v != (rocket.Vector3f{}) {
+		return -1
+	}
+	return i
+}
+
 // addCarries moves a ball along with the cars that carry it. The game sends no
 // positions for the ball then. It also returns the times of the added samples by
 // frame, which are those of the car so that both move as one. If the times of
 // two cars overlap, the ball stays with the first one for as long as it can.
-func addCarries(ball []rocket.PositionSample, carries []carry, carriers map[*actor]movement) ([]rocket.PositionSample, map[int]int) {
+//
+// Cars that stand still send no positions, so when a ball gets to such a car, it
+// also gets a sample for that moment.
+func addCarries(ball []rocket.PositionSample, carries []carry, carriers map[*actor]movement, clock *frameClock) ([]rocket.PositionSample, map[int]int) {
 	if len(carries) == 0 {
 		return ball, nil
 	}
@@ -178,13 +194,34 @@ func addCarries(ball []rocket.PositionSample, carries []carry, carriers map[*act
 	last := 0
 	for _, carry := range carries {
 		car := carriers[carry.car]
+		start := carry.start
+		for start < carry.end && sent[start] {
+			start++
+		}
+		from := clock.ms(start)
+		if from < last {
+			from = last
+		}
+		if i := car.standing(from); i >= 0 && !sent[start] {
+			held := car.samples[i]
+			if held.Frame <= carry.end && clock.segments[held.Frame] == clock.segments[start] {
+				held.Frame = start
+				merged = append(merged, held)
+				carried[start] = from
+				last = from
+			}
+		}
 		for i, at := range car.times {
 			sample := car.samples[i]
-			if sample.Frame >= carry.start && sample.Frame <= carry.end && !sent[sample.Frame] && at >= last {
-				merged = append(merged, sample)
-				carried[sample.Frame] = at
-				last = at
+			if sample.Frame < carry.start || sample.Frame > carry.end || sent[sample.Frame] || at < last {
+				continue
 			}
+			if _, ok := carried[sample.Frame]; ok {
+				merged = merged[:len(merged)-1] // The car sent its position after all.
+			}
+			merged = append(merged, sample)
+			carried[sample.Frame] = at
+			last = at
 		}
 	}
 	sort.SliceStable(merged, func(i, j int) bool { return merged[i].Frame < merged[j].Frame })
