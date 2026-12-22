@@ -501,7 +501,7 @@ func TestSampleTimes(t *testing.T) {
 		{"less than a millisecond", at(0.1, 0.1002, 0.1004), []int{100, 100, 100}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			got := sampleTimes(fast(len(tt.clock.times)), tt.clock, len(tt.clock.times)-1)
+			got := sampleTimes(fast(len(tt.clock.times)), nil, tt.clock, len(tt.clock.times)-1)
 			if !reflect.DeepEqual(got, tt.want) {
 				t.Fatalf("got %v, want %v", got, tt.want)
 			}
@@ -513,7 +513,7 @@ func TestSampleTimes(t *testing.T) {
 		for i := 0; i < 20; i++ {
 			clock.times = append(clock.times, float64(i)*0.03)
 		}
-		got := sampleTimes(fast(20), clock, 19)
+		got := sampleTimes(fast(20), nil, clock, 19)
 		for i := 1; i < len(got); i++ {
 			if step := got[i] - got[i-1]; step < 14 {
 				t.Fatalf("got a step of %d ms at sample %d: %v", step, i, got)
@@ -527,7 +527,7 @@ func TestSampleTimes(t *testing.T) {
 		samples := fast(21)
 		samples[11].Position = samples[10].Position
 		clock.times = append(clock.times[:11], clock.times[10:]...)
-		if got := sampleTimes(samples, clock, 20); got[11] != got[10] {
+		if got := sampleTimes(samples, nil, clock, 20); got[11] != got[10] {
 			t.Fatalf("got times %v, want the repeated sample 11 at the time of sample 10", got)
 		}
 	})
@@ -806,6 +806,82 @@ func TestScanCarriesByActorOrder(t *testing.T) {
 	}
 }
 
+func TestBuildCarriedBallMovesWithCar(t *testing.T) {
+	const ball, car, component, state, weld, vehicle = 0, 1, 2, 3, 4, 5
+	objects := []string{
+		"Ball", "Car", "Pickup", "TAGame.RBActor_TA:ReplicatedRBState", "TAGame.SpecialPickup_Rugby_TA:bBallWelded",
+		"TAGame.CarComponent_TA:Vehicle",
+	}
+	at := func(id int32, x, speed float32) rocket.ActorReplication {
+		body := rocket.RigidBodyState{Sleeping: speed == 0, Location: rocket.Vector3f{X: x}, Rotation: rocket.Quaternion{W: 1}}
+		if speed != 0 {
+			body.LinearVelocity = &rocket.Vector3f{X: speed}
+		}
+		return rocket.ActorReplication{ActorID: id, Attributes: []rocket.AttributeUpdate{{ObjectIndex: state, Value: body}}}
+	}
+	welded := func(value bool) rocket.ActorReplication {
+		return rocket.ActorReplication{ActorID: component, Attributes: []rocket.AttributeUpdate{{ObjectIndex: weld, Value: value}}}
+	}
+	frame := func(time, delta float32, actors ...rocket.ActorReplication) rocket.NetworkFrame {
+		return rocket.NetworkFrame{Time: time, Delta: delta, Actors: actors}
+	}
+	replay := &rocket.Replay{Objects: objects, Frames: []rocket.NetworkFrame{
+		frame(0, 0,
+			rocket.ActorReplication{ActorID: ball, Spawn: &rocket.SpawnedActor{ObjectIndex: ball, Kind: rocket.TrajectoryKindBall}},
+			rocket.ActorReplication{ActorID: car, Spawn: &rocket.SpawnedActor{ObjectIndex: car, Kind: rocket.TrajectoryKindCar}},
+			rocket.ActorReplication{ActorID: component, Spawn: &rocket.SpawnedActor{ObjectIndex: component}, Attributes: []rocket.AttributeUpdate{
+				{ObjectIndex: vehicle, Value: rocket.ActiveActor{Active: true, ActorID: car}},
+			}},
+			at(ball, 200, 0), at(car, 0, 2200),
+		),
+		// The car needed only half of the recorded time to get here.
+		frame(0.2, 0.2, welded(true), at(car, 200, 2200)),
+		frame(0.3, 0.1, at(car, 400, 2200)),
+		frame(0.4, 0.1, welded(false), at(car, 600, 2200), at(ball, 650, 2200)),
+		frame(0.5, 0.1, at(car, 800, 2200), at(ball, 850, 2200)),
+	}}
+	timeline, err := Build(replay)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(timeline.Tracks) != 2 {
+		t.Fatalf("got %d tracks, want 2", len(timeline.Tracks))
+	}
+	carried, carrier := timeline.Tracks[0], timeline.Tracks[1]
+	if want := []int{200, 0, 0, 200, 0, 0, 400, 0, 0, 650, 0, 0, 850, 0, 0}; !reflect.DeepEqual(carried.Positions, want) {
+		t.Fatalf("got ball positions %v, want %v", carried.Positions, want)
+	}
+	if !reflect.DeepEqual(carried.Times[1:3], carrier.Times[1:3]) {
+		t.Errorf("got ball times %v and car times %v, want the same while carried", carried.Times, carrier.Times)
+	}
+	if carrier.Times[1] >= 150 {
+		t.Errorf("got car times %v, want a corrected time for the second sample", carrier.Times)
+	}
+	if !sort.IntsAreSorted(carried.Times) {
+		t.Errorf("ball times %v are not in order", carried.Times)
+	}
+}
+
+func TestSampleTimesKeepsCarriedTimes(t *testing.T) {
+	clock := &frameClock{times: []float64{0, 0.1, 0.2, 0.3, 0.4}, segments: make([]int, 5)}
+	samples := make([]rocket.PositionSample, 5)
+	for i := range samples {
+		samples[i] = rocket.PositionSample{Frame: i}
+	}
+	for _, tt := range []struct {
+		carried map[int]int
+		want    []int
+	}{
+		{map[int]int{2: 170, 3: 260}, []int{0, 100, 170, 260, 362}},
+		{map[int]int{2: 90}, []int{0, 90, 90, 200, 305}},    // An earlier sample makes way.
+		{map[int]int{4: 450}, []int{0, 100, 200, 300, 400}}, // The track ends at 400.
+	} {
+		if got := sampleTimes(samples, tt.carried, clock, 4); !reflect.DeepEqual(got, tt.want) {
+			t.Errorf("carried %v: got %v, want %v", tt.carried, got, tt.want)
+		}
+	}
+}
+
 func TestAddCarries(t *testing.T) {
 	samples := func(x float32, frames ...int) []rocket.PositionSample {
 		var list []rocket.PositionSample
@@ -815,15 +891,21 @@ func TestAddCarries(t *testing.T) {
 		return list
 	}
 	first, second := &actor{}, &actor{}
-	movements := map[*actor][]rocket.PositionSample{first: samples(1, 0, 2, 4, 6, 8), second: samples(2, 1, 5, 7, 9, 11)}
+	carriers := map[*actor]movement{
+		first:  {samples(1, 0, 2, 4, 6, 8), []int{0, 20, 40, 60, 80}},
+		second: {samples(2, 1, 5, 7, 9, 11), []int{10, 50, 70, 90}}, // The last sample is not in a track.
+	}
 	ball := samples(0, 0, 1, 4, 10)
-	got := addCarries(ball, []carry{{2, 5, first}, {7, 9, second}}, movements)
+	got, times := addCarries(ball, []carry{{2, 5, first}, {7, 11, second}}, carriers)
 	var order []string
 	for _, sample := range got {
 		order = append(order, fmt.Sprintf("%d:%v", sample.Frame, sample.Position.X))
 	}
 	if want := []string{"0:0", "1:0", "2:1", "4:0", "7:2", "9:2", "10:0"}; !reflect.DeepEqual(order, want) {
 		t.Errorf("got samples %v, want %v", order, want)
+	}
+	if want := map[int]int{2: 20, 7: 70, 9: 90}; !reflect.DeepEqual(times, want) {
+		t.Errorf("got times %v, want %v", times, want)
 	}
 	if !reflect.DeepEqual(ball, samples(0, 0, 1, 4, 10)) {
 		t.Error("the samples of the replay changed")

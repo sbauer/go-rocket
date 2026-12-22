@@ -48,9 +48,21 @@ func Build(replay *rocket.Replay) (*Timeline, error) {
 		timeline.Phases[i].Time = clock.ms(timeline.Phases[i].Time)
 	}
 
-	movements := make(map[*actor][]rocket.PositionSample)
+	carriers := make(map[*actor]movement)
+	for _, carries := range s.carries {
+		for _, carry := range carries {
+			carriers[carry.car] = movement{}
+		}
+	}
 	for _, trajectory := range trajectories {
-		movements[s.tracked[trajectoryKey{trajectory.ActorID, trajectory.Instance}]] = trajectory.Samples
+		current := s.tracked[trajectoryKey{trajectory.ActorID, trajectory.Instance}]
+		if _, ok := carriers[current]; ok {
+			moved := movement{samples: trajectory.Samples}
+			for _, track := range buildTracks(trajectory, nil, current.end, clock) {
+				moved.times = append(moved.times, track.Times...)
+			}
+			carriers[current] = moved
+		}
 	}
 	players := newRoster(timeline)
 	for _, trajectory := range trajectories {
@@ -58,8 +70,9 @@ func Build(replay *rocket.Replay) (*Timeline, error) {
 		if current == nil {
 			return nil, fmt.Errorf("actor %d instance %d has no lifetime", trajectory.ActorID, trajectory.Instance)
 		}
-		trajectory.Samples = addCarries(trajectory.Samples, s.carries[current], movements)
-		tracks := buildTracks(trajectory, current.end, clock)
+		var carried map[int]int
+		trajectory.Samples, carried = addCarries(trajectory.Samples, s.carries[current], carriers)
+		tracks := buildTracks(trajectory, carried, current.end, clock)
 		if len(tracks) == 0 {
 			continue
 		}
@@ -141,31 +154,44 @@ func identity(player *actor) string {
 	return fmt.Sprintf("%d/%v/%d", id.SystemID, id.RemoteID, id.LocalID)
 }
 
+// movement holds the samples of a car and the playback times of those that are
+// in its tracks, in milliseconds.
+type movement struct {
+	samples []rocket.PositionSample
+	times   []int
+}
+
 // addCarries moves a ball along with the cars that carry it. The game sends no
-// positions for the ball then.
-func addCarries(ball []rocket.PositionSample, carries []carry, movements map[*actor][]rocket.PositionSample) []rocket.PositionSample {
+// positions for the ball then. It also returns the times of the added samples by
+// frame, which are those of the car so that both move as one.
+func addCarries(ball []rocket.PositionSample, carries []carry, carriers map[*actor]movement) ([]rocket.PositionSample, map[int]int) {
 	if len(carries) == 0 {
-		return ball
+		return ball, nil
 	}
+	carried := make(map[int]int)
 	sent := make(map[int]bool)
 	for _, sample := range ball {
 		sent[sample.Frame] = true
 	}
 	merged := append([]rocket.PositionSample{}, ball...)
 	for _, carry := range carries {
-		for _, sample := range movements[carry.car] {
+		car := carriers[carry.car]
+		for i, at := range car.times {
+			sample := car.samples[i]
 			if sample.Frame >= carry.start && sample.Frame <= carry.end && !sent[sample.Frame] {
 				merged = append(merged, sample)
+				carried[sample.Frame] = at
 			}
 		}
 	}
 	sort.SliceStable(merged, func(i, j int) bool { return merged[i].Frame < merged[j].Frame })
-	return merged
+	return merged, carried
 }
 
 // buildTracks splits a trajectory at cuts and quantizes it. Samples after the
-// end frame belong to a car or ball that is no longer visible.
-func buildTracks(trajectory rocket.ActorTrajectory, end int, clock *frameClock) []Track {
+// end frame belong to a car or ball that is no longer visible. Carried holds the
+// known times of samples by frame.
+func buildTracks(trajectory rocket.ActorTrajectory, carried map[int]int, end int, clock *frameClock) []Track {
 	var tracks []Track
 	samples := trajectory.Samples
 	for len(samples) > 0 && samples[len(samples)-1].Frame > end {
@@ -180,14 +206,14 @@ func buildTracks(trajectory rocket.ActorTrajectory, end int, clock *frameClock) 
 		if end < lastFrame {
 			lastFrame = end
 		}
-		tracks = append(tracks, buildTrack(string(trajectory.Kind), samples[:count], lastFrame, clock))
+		tracks = append(tracks, buildTrack(string(trajectory.Kind), samples[:count], carried, lastFrame, clock))
 		samples = samples[count:]
 	}
 	return tracks
 }
 
-func buildTrack(kind string, samples []rocket.PositionSample, lastFrame int, clock *frameClock) Track {
-	track := Track{Kind: kind, End: clock.ms(lastFrame), Times: sampleTimes(samples, clock, lastFrame)}
+func buildTrack(kind string, samples []rocket.PositionSample, carried map[int]int, lastFrame int, clock *frameClock) Track {
+	track := Track{Kind: kind, End: clock.ms(lastFrame), Times: sampleTimes(samples, carried, clock, lastFrame)}
 	for i, sample := range samples {
 		var velocity rocket.Vector3f
 		if sample.LinearVelocity != nil {
