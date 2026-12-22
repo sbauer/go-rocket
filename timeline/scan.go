@@ -49,7 +49,9 @@ type (
 	teamScore  struct{ frame, team, score int }
 	demolition struct {
 		frame            int
-		attacker, victim *actor // Cars. The links to their players can arrive later.
+		attackerID       int32
+		by, of           *actor // The cars.
+		attacker, victim *actor // Their players, or nil while they are not known.
 	}
 	boostChange struct {
 		frame       int
@@ -102,7 +104,8 @@ type scan struct {
 	timer     []Countdown // Only the start and end of each countdown.
 	boost     []boostChange
 	pickups   []pickup
-	demos     []demolition
+	demos     []*demolition
+	openDemos []*demolition      // Those without both players yet.
 	carries   map[*actor][]carry // By ball.
 
 	attachments  []attachment      // Of the current frame.
@@ -150,6 +153,7 @@ func scanFrames(replay *rocket.Replay) *scan {
 			}
 		}
 		s.link()
+		s.completeDemos()
 		s.reportBoost(frame)
 		s.reportCarries(frame)
 	}
@@ -605,7 +609,35 @@ func (s *scan) demolish(frame int, id int32, car *actor, attribute string, value
 	if uncredited || !attacker.Active || attacker.ActorID == id {
 		return
 	}
-	if by := s.live[attacker.ActorID]; by != nil {
-		s.demos = append(s.demos, demolition{frame, by, car})
+	s.link()
+	by := s.live[attacker.ActorID]
+	demo := &demolition{frame, attacker.ActorID, by, car, s.drivers[by], s.drivers[car]}
+	s.demos = append(s.demos, demo)
+	s.openDemos = append(s.openDemos, demo)
+}
+
+// completeDemos adds the players of demolitions that arrived before the links
+// to them. Players who are already known stay, because someone else can take
+// over the car. It runs after each frame, which can spawn the attacker's car
+// only after the demolition.
+func (s *scan) completeDemos() {
+	open := s.openDemos[:0]
+	for _, demo := range s.openDemos {
+		if demo.by == nil {
+			demo.by = s.live[demo.attackerID]
+		}
+		if demo.by == nil {
+			continue // A later actor with the same ID is not the attacker.
+		}
+		if demo.attacker == nil {
+			demo.attacker = s.drivers[demo.by]
+		}
+		if demo.victim == nil {
+			demo.victim = s.drivers[demo.of]
+		}
+		if demo.attacker == nil || demo.victim == nil {
+			open = append(open, demo)
+		}
 	}
+	s.openDemos = open
 }

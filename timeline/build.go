@@ -96,12 +96,11 @@ func Build(replay *rocket.Replay) (*Timeline, error) {
 
 	timeline.Boost = buildBoost(s.boost, players, clock)
 	for _, demo := range s.demos {
-		by, of := s.drivers[demo.attacker], s.drivers[demo.victim]
-		if by == nil || of == nil {
+		if demo.attacker == nil || demo.victim == nil {
 			continue
 		}
-		attacker, ok1 := players.find(by)
-		victim, ok2 := players.find(of)
+		attacker, ok1 := players.find(demo.attacker)
+		victim, ok2 := players.find(demo.victim)
 		if ok1 && ok2 {
 			timeline.Demos = append(timeline.Demos, Demo{clock.ms(demo.frame), attacker, victim})
 		}
