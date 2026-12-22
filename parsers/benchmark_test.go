@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sbauer/go-rocket"
 	"github.com/sbauer/go-rocket/source"
 )
 
@@ -251,6 +252,37 @@ func TestReadPreservesFinalNonEOFError(t *testing.T) {
 	if _, err := newBodyParser(CRCValidationAlways).parse(&trailingErrorReader{data: body, err: errReadChecksum}); !errors.Is(err, errReadChecksum) {
 		t.Fatalf("got %v, want errors.Is(err, %v)", err, errReadChecksum)
 	}
+}
+
+func TestBitReaderReadBytesEOFBoundaries(t *testing.T) {
+	t.Run("zero whole bytes remaining returns io.EOF", func(t *testing.T) {
+		writer := attributeTestWriter()
+		writer.write(2, 8) // PlayStation system ID; 5 padding bits remain for 16-byte name
+		decoder := attributeTestDecoder(writer, rocket.ReplayHeader{EngineVersion: 868, LicenseeVersion: 23, NetVersion: 10})
+		_, err := decoder.readAttribute("Engine.PlayerReplicationInfo:UniqueId")
+		if !errors.Is(err, io.EOF) {
+			t.Fatalf("got %v, want io.EOF", err)
+		}
+	})
+
+	t.Run("partial whole bytes remaining returns io.ErrUnexpectedEOF", func(t *testing.T) {
+		writer := attributeTestWriter()
+		writer.write(2, 8) // PlayStation system ID
+		writer.write('A', 8)
+		decoder := attributeTestDecoder(writer, rocket.ReplayHeader{EngineVersion: 868, LicenseeVersion: 23, NetVersion: 10})
+		_, err := decoder.readAttribute("Engine.PlayerReplicationInfo:UniqueId")
+		if !errors.Is(err, io.ErrUnexpectedEOF) {
+			t.Fatalf("got %v, want io.ErrUnexpectedEOF", err)
+		}
+	})
+
+	t.Run("zero count succeeds at EOF", func(t *testing.T) {
+		reader := newBitReader(nil)
+		got, err := reader.readBytes(0)
+		if err != nil || len(got) != 0 {
+			t.Fatalf("got (%v, %v), want empty slice and nil error", got, err)
+		}
+	})
 }
 
 func BenchmarkParse(b *testing.B) {

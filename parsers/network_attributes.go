@@ -226,7 +226,17 @@ func remainingWholeBytes(dataLen, byteOffset int, bitOffset uint8) int {
 }
 
 func (reader *bitReader) readBytes(count int) ([]byte, error) {
-	if count < 0 || count > remainingWholeBytes(len(reader.data), reader.byteOffset, reader.bitOffset) {
+	if count < 0 {
+		return nil, fmt.Errorf("negative byte count: %d", count)
+	}
+	if count == 0 {
+		return []byte{}, nil
+	}
+	avail := remainingWholeBytes(len(reader.data), reader.byteOffset, reader.bitOffset)
+	if avail == 0 {
+		return nil, io.EOF
+	}
+	if count > avail {
 		return nil, io.ErrUnexpectedEOF
 	}
 	data := make([]byte, count)

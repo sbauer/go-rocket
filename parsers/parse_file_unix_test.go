@@ -44,12 +44,18 @@ func TestParseFileStreamsOversizedHeaderBeforeEOF(t *testing.T) {
 		close(done)
 		select {
 		case <-writerDone:
+			return
 		default:
-			// Unblock OpenFile(O_WRONLY) if ParseFile exited without opening the FIFO.
-			if r, err := os.OpenFile(fifo, os.O_RDONLY|syscall.O_NONBLOCK, 0); err == nil {
-				r.Close()
-			}
-			<-writerDone
+		}
+		// Keep a temporary read end open until the writer unblocks from
+		// OpenFile(O_WRONLY), sees done closed, and exits.
+		if r, err := os.OpenFile(fifo, os.O_RDONLY|syscall.O_NONBLOCK, 0); err == nil {
+			defer r.Close()
+		}
+		select {
+		case <-writerDone:
+		case <-time.After(2 * time.Second):
+			t.Error("timed out waiting for FIFO writer goroutine to exit")
 		}
 	}()
 
