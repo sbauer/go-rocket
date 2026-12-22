@@ -66,8 +66,9 @@ const (
 // keep their order and stay within maxShift of their frames. Towards the end of
 // the track the limit shrinks, so that they do not pass it or bunch up there.
 //
-// Carried holds the times that are already known, by frame. Other samples make
-// way for them.
+// Carried holds the times that are already known, by frame, which never
+// decrease. They do not change, even after the end of the track, and other
+// samples make way for them.
 func sampleTimes(samples []rocket.PositionSample, carried map[int]int, clock *frameClock, lastFrame int) []int {
 	times := make([]int, len(samples))
 	end := clock.times[lastFrame]
@@ -77,9 +78,6 @@ func sampleTimes(samples []rocket.PositionSample, carried map[int]int, clock *fr
 		recorded := clock.times[sample.Frame]
 		at, isCarried := carried[sample.Frame]
 		if isCarried {
-			if last := milliseconds(end); at > last {
-				at = last
-			}
 			for j := i - 1; j >= 0 && times[j] > at; j-- {
 				times[j] = at
 			}

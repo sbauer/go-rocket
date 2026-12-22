@@ -47,6 +47,7 @@ type Player struct {
 // Times never decrease. If several are equal, the last one applies.
 //
 // A ball that a car carries, such as in Gridiron, has the movement of the car.
+// Its last times can be after End if the car moves on.
 //
 // Positions and velocities are X, Y, Z triples in Unreal units and Unreal units
 // per second. Rotations are X, Y, Z, W quaternions multiplied by RotationScale.

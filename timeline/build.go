@@ -163,7 +163,8 @@ type movement struct {
 
 // addCarries moves a ball along with the cars that carry it. The game sends no
 // positions for the ball then. It also returns the times of the added samples by
-// frame, which are those of the car so that both move as one.
+// frame, which are those of the car so that both move as one. If the times of
+// two cars overlap, the ball stays with the first one for as long as it can.
 func addCarries(ball []rocket.PositionSample, carries []carry, carriers map[*actor]movement) ([]rocket.PositionSample, map[int]int) {
 	if len(carries) == 0 {
 		return ball, nil
@@ -174,13 +175,15 @@ func addCarries(ball []rocket.PositionSample, carries []carry, carriers map[*act
 		sent[sample.Frame] = true
 	}
 	merged := append([]rocket.PositionSample{}, ball...)
+	last := 0
 	for _, carry := range carries {
 		car := carriers[carry.car]
 		for i, at := range car.times {
 			sample := car.samples[i]
-			if sample.Frame >= carry.start && sample.Frame <= carry.end && !sent[sample.Frame] {
+			if sample.Frame >= carry.start && sample.Frame <= carry.end && !sent[sample.Frame] && at >= last {
 				merged = append(merged, sample)
 				carried[sample.Frame] = at
+				last = at
 			}
 		}
 	}
