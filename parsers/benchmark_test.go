@@ -136,9 +136,14 @@ func Test32BitSafeBoundsHelpers(t *testing.T) {
 	if got := initialFrameCapacity(1, size256MiB); got != 1 {
 		t.Fatalf("initialFrameCapacity(1, 256MiB) = %d, want 1", got)
 	}
-	wantMax := int(uint64(size256MiB) * 8 / 65)
-	if got := initialFrameCapacity(math.MaxInt32, size256MiB); got != wantMax {
-		t.Fatalf("initialFrameCapacity(MaxInt32, 256MiB) = %d, want %d", got, wantMax)
+	if got := initialFrameCapacity(math.MaxInt32, size256MiB); got != maxInitialFrameCapacity {
+		t.Fatalf("initialFrameCapacity(MaxInt32, 256MiB) = %d, want %d", got, maxInitialFrameCapacity)
+	}
+	if got := initialFrameCapacity(220000000, 1787500000); got != maxInitialFrameCapacity {
+		t.Fatalf("initialFrameCapacity(220M, 1787500000) = %d, want %d", got, maxInitialFrameCapacity)
+	}
+	if got := initialFrameCapacity(500, 500*10); got != 500 {
+		t.Fatalf("initialFrameCapacity(500, 5000) = %d, want 500", got)
 	}
 	if got := remainingWholeBytes(size257MiB, 0, 0); got != size257MiB {
 		t.Fatalf("remainingWholeBytes(257MiB, 0, 0) = %d, want %d", got, size257MiB)
@@ -148,6 +153,10 @@ func Test32BitSafeBoundsHelpers(t *testing.T) {
 	}
 	if got := remainingWholeBytes(16, 16, 0); got != 0 {
 		t.Fatalf("remainingWholeBytes(16, 16, 0) = %d, want 0", got)
+	}
+	bbr := bitByteReader{reader: &bitReader{data: make([]byte, 10), byteOffset: 2, bitOffset: 3}}
+	if got := bbr.Len(); got != 7 {
+		t.Fatalf("bitByteReader.Len() = %d, want 7", got)
 	}
 }
 

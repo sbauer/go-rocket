@@ -52,11 +52,16 @@ type ParseOptions struct {
 	// NetworkErrorBestEffort returns the parsed replay with any complete frames decoded
 	// before the failure alongside the network error. Has no effect when DecodeNetwork is false.
 	NetworkErrorMode NetworkErrorMode
-	// MaxHeaderBytes caps the serialized header section size in bytes. Zero disables the limit.
+	// MaxHeaderBytes caps the serialized header section size in bytes before
+	// buffering it. Zero disables the limit.
 	MaxHeaderBytes int64
-	// MaxBodyBytes caps the serialized body section size in bytes. Zero disables the limit.
+	// MaxBodyBytes caps the serialized body section size in bytes before
+	// buffering it. Zero disables the limit.
 	MaxBodyBytes int64
-	// MaxNetworkBytes caps the serialized network stream size in bytes. Zero disables the limit.
+	// MaxNetworkBytes caps the serialized network stream copy allocated while
+	// parsing the body. Because the outer body buffer is read first for CRC
+	// validation, callers wanting to bound initial body buffering should also
+	// set MaxBodyBytes. Zero disables the limit.
 	MaxNetworkBytes int64
 }
 
@@ -74,8 +79,9 @@ func Parse(dataSource source.Source) (*rocket.Replay, error) {
 }
 
 // ParseFile parses a replay from a file using the supplied options.
-// The file is streamed directly so section size limits stop reads before
-// buffering rejected sections.
+// The file is streamed directly so MaxHeaderBytes and MaxBodyBytes stop reads
+// before buffering an oversized outer section (MaxNetworkBytes is checked once
+// the body buffer is parsed and bounds the separate network stream copy).
 func ParseFile(fileName string, options ParseOptions) (*rocket.Replay, error) {
 	if err := validateParseOptions(options); err != nil {
 		return nil, err

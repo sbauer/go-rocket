@@ -166,6 +166,8 @@ func decodeNetworkWithOptions(replay *rocket.Replay, options NetworkDecodeOption
 	return frames, nil
 }
 
+const maxInitialFrameCapacity = 65536
+
 func maxNetworkFrames(dataLen int) uint64 {
 	if dataLen <= 0 {
 		return 0
@@ -180,6 +182,9 @@ func initialFrameCapacity(numFrames int32, dataLen int) int {
 	capU64 := uint64(numFrames)
 	if maxFrames := maxNetworkFrames(dataLen); capU64 > maxFrames {
 		capU64 = maxFrames
+	}
+	if capU64 > maxInitialFrameCapacity {
+		capU64 = maxInitialFrameCapacity
 	}
 	return int(capU64)
 }

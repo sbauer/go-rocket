@@ -211,7 +211,7 @@ func (reader bitByteReader) Read(buffer []byte) (int, error) {
 }
 
 func (reader bitByteReader) Len() int {
-	return ((len(reader.reader.data)-reader.reader.byteOffset)*8 - int(reader.reader.bitOffset)) / 8
+	return remainingWholeBytes(len(reader.reader.data), reader.reader.byteOffset, reader.reader.bitOffset)
 }
 
 func remainingWholeBytes(dataLen, byteOffset int, bitOffset uint8) int {
