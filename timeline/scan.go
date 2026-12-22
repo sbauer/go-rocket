@@ -242,16 +242,30 @@ func (s *scan) link() {
 	open := s.openDemos[:0]
 	for _, demo := range s.openDemos {
 		if demo.attacker == nil {
-			demo.attacker = s.drivers[demo.by]
+			demo.attacker = s.driver(demo.by)
 		}
 		if demo.victim == nil {
-			demo.victim = s.drivers[demo.of]
+			demo.victim = s.driver(demo.of)
 		}
 		if demo.attacker == nil || demo.victim == nil {
 			open = append(open, demo)
 		}
 	}
 	s.openDemos = open
+}
+
+// driver returns the last known player of a car, or nil if there is none or the
+// car has a new one who is not known yet.
+func (s *scan) driver(car *actor) *actor {
+	if car == nil {
+		return nil
+	}
+	if car.player != noActor {
+		if player := s.live[car.player]; player == nil || !player.isPlayer {
+			return nil
+		}
+	}
+	return s.drivers[car]
 }
 
 // reportBoost records changed boost amounts. An amount can arrive before the

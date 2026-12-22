@@ -1201,6 +1201,8 @@ func TestBuildDemolitionPlayers(t *testing.T) {
 	for id, text := range map[int32]string{ann: "ann", bob: "bob", cat: "cat"} {
 		players = append(players, rocket.ActorReplication{ActorID: id, Spawn: &rocket.SpawnedActor{ObjectIndex: 1}}, update(id, name, text))
 	}
+	const dan = 14
+	unnamed := actors{{ActorID: dan, Spawn: &rocket.SpawnedActor{ObjectIndex: 1}}, update(car1, link, to(dan))}
 	victim := join(players, car(car2), actors{update(car2, link, to(bob))})
 	demo := rocket.Demolition{Attacker: to(car1), Victim: to(car2)}
 	first := actors{update(car2, effect, rocket.DemolitionFX{Demolition: demo})}
@@ -1229,6 +1231,12 @@ func TestBuildDemolitionPlayers(t *testing.T) {
 		}, []string{"100 ann bob"}, 0},
 		{"new driver later", []actors{
 			join(victim, car(car1), linked), join(first, second), handedOver, otherCar,
+		}, []string{"100 ann bob"}, 0},
+		{"new driver named after it", []actors{
+			join(victim, car(car1), linked), join(unnamed, first, actors{update(dan, name, "dan")}, second),
+		}, []string{"100 dan bob"}, 0},
+		{"new driver leaves before it", []actors{
+			join(victim, car(car1), linked), join(unnamed, actors{{ActorID: dan, Deleted: true}}, first, second), otherCar,
 		}, []string{"100 ann bob"}, 0},
 		{"player and new driver in one frame", []actors{
 			join(victim, car(car1)), join(first, linked, second, handedOver), otherCar,
