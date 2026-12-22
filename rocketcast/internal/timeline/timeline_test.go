@@ -768,7 +768,7 @@ func TestScanCarries(t *testing.T) {
 	}
 }
 
-func TestScanCarriesInAnySpawnOrder(t *testing.T) {
+func TestScanCarriesByActorOrder(t *testing.T) {
 	const ball, car, component, football, rugby, vehicle = 0, 1, 2, 3, 4, 5
 	objects := []string{
 		"Ball", "Car", "Pickup", "TAGame.SpecialPickup_Football_TA:WeldedBall", "TAGame.SpecialPickup_Rugby_TA:bBallWelded",
@@ -791,6 +791,17 @@ func TestScanCarriesInAnySpawnOrder(t *testing.T) {
 			if got := s.carries[s.live[ball]]; !reflect.DeepEqual(got, want) {
 				t.Errorf("%s in order %v: got %v, want %v", objects[weld.ObjectIndex], order, got, want)
 			}
+		}
+
+		// A new ball with the same ID is not attached.
+		welded := actors[component]
+		start := []rocket.ActorReplication{actors[ball], actors[car], {ActorID: component, Spawn: welded.Spawn}}
+		replaced := []rocket.ActorReplication{
+			{ActorID: component, Attributes: welded.Attributes}, {ActorID: ball, Deleted: true}, actors[ball],
+		}
+		s := scanFrames(&rocket.Replay{Objects: objects, Frames: []rocket.NetworkFrame{{Actors: start}, {Actors: replaced}, {}}})
+		if len(s.tracked) != 3 || len(s.carries) != 0 {
+			t.Errorf("%s of a replaced ball: got %d cars and balls with carries %v", objects[weld.ObjectIndex], len(s.tracked), s.carries)
 		}
 	}
 }

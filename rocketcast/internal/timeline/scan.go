@@ -79,7 +79,8 @@ type (
 	// attachment is a change of the ball that a component holds.
 	attachment struct {
 		component *actor
-		ball      int32 // An actor, noActor, or onlyBall.
+		id        int32  // An actor, noActor, or onlyBall.
+		ball      *actor // Nil if there is no such ball yet.
 	}
 )
 
@@ -278,11 +279,11 @@ func (s *scan) reportBoost(frame int) {
 }
 
 // attach records that a component attached a ball to its car or let go of it.
-func (s *scan) attach(component *actor, ball int32, attached bool) {
+func (s *scan) attach(component *actor, id int32, attached bool) {
 	if !attached {
-		ball = noActor
+		id = noActor
 	}
-	s.attachments = append(s.attachments, attachment{component, ball})
+	s.attachments = append(s.attachments, attachment{component, id, s.ball(id)})
 }
 
 // ball returns the visible ball with an ID, or nil if there is none.
@@ -311,8 +312,11 @@ func (s *scan) ball(id int32) *actor {
 func (s *scan) reportCarries(frame int) {
 	for _, change := range s.attachments {
 		delete(s.carrying, change.component)
-		ball := s.ball(change.ball)
+		ball := change.ball
 		if ball == nil {
+			ball = s.ball(change.id)
+		}
+		if ball == nil || ball.hidden {
 			continue
 		}
 		for other, held := range s.carrying {
