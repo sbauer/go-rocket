@@ -72,6 +72,25 @@ test('an actor stays still in a long gap until it has to move', () => {
   near(poseAt(stopped, 1999).position, [0, 0, 0]);
 });
 
+test('a moving actor keeps moving in a long gap', () => {
+  // Speeding up evenly from 1000 to 2000 uu/s.
+  const car = track(3000, [[0, [0, 0, 17], [1000, 0, 0]], [2000, [3000, 0, 17], [2000, 0, 0]]]);
+  for (const time of [1, 500, 1000, 1500]) {
+    near(poseAt(car, time).position, [time + (time * time) / 4000, 0, 17], 1e-6);
+  }
+  const braking = track(3000, [[0, [0, 0, 17], [1000, 0, 0]], [1000, [500, 0, 17], [0, 0, 0]]]);
+  near(poseAt(braking, 500).position, [375, 0, 17]);
+});
+
+test('an actor makes no detour when the game freezes', () => {
+  const frozen = track(12000, [[0, [50, 0, 17], [1800, 0, 0]], [10000, [50, 0, 17], [1800, 0, 0]]]);
+  const nudged = track(12000, [[0, [50, 0, 17], [1800, 0, 0]], [10000, [60, 0, 17], [1800, 0, 0]]]);
+  for (let time = 0; time <= 10000; time += 500) {
+    near(poseAt(frozen, time).position, [50, 0, 17]);
+    near(poseAt(nudged, time).position, [55, 0, 17], 10);
+  }
+});
+
 test('an actor does not slide when it jumps', () => {
   const jump = track(200, [[0, [0, 0, 0], [1000, 0, 0]], [50, [3000, 0, 0], [1000, 0, 0]], [100, [3050, 0, 0], [1000, 0, 0]]]);
   near(poseAt(jump, 49.9).position, [0, 0, 0]);

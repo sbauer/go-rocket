@@ -3,9 +3,11 @@
 // Playback turns a timeline into the state of the match at any time. It knows
 // nothing about drawing. Times are in milliseconds.
 
-// Actors that rest send no updates, so a longer gap says little about when the
-// next movement began.
+// Actors that rest send no updates, so a longer gap after hardly any speed says
+// little about when the next movement began. Some recordings also have long gaps
+// while actors move.
 const MAX_GAP = 300;
+const REST_SPEED = 100;
 
 // Nothing moves faster than this in Unreal units per second, so a longer step
 // between samples is a jump and not a movement.
@@ -67,19 +69,31 @@ function poseAt(track, time) {
   const to = vectorAt(track.p, i + 1);
   const gap = times[i + 1] - times[i];
   if (isJump(from, to, gap)) return { position: from, rotation: rotationAt(track.q, i) };
+  let velocity = vectorAt(track.v, i);
+  let nextVelocity = vectorAt(track.v, i + 1);
+  let progress = (time - times[i]) / gap;
   let position;
-  let progress;
   if (gap > MAX_GAP) {
-    const speed = length(vectorAt(track.v, i + 1));
+    const moving = length(velocity) >= REST_SPEED;
+    const speed = Math.max(moving ? length(velocity) : 0, length(nextVelocity));
     const travel = speed > 0 ? (1000 * distance(from, to)) / speed : 0;
-    // If it could not have made it in time, how it got there is unknown.
-    const known = travel > 0 && travel <= 2 * gap;
-    progress = known ? Math.max(0, 1 - (times[i + 1] - time) / Math.min(gap, travel)) : 0;
-    position = from.map((value, axis) => value + (to[axis] - value) * progress);
-  } else {
-    progress = (time - times[i]) / gap;
-    position = hermite(from, vectorAt(track.v, i), to, vectorAt(track.v, i + 1), gap / 1000, progress);
+    if (travel === 0 || travel > 2 * gap) {
+      // It did not move, or could not have made it in time, so how it got there
+      // is unknown.
+      progress = 0;
+      position = from;
+    } else if (moving) {
+      // Without a limit, an actor that hardly gets anywhere would make a detour,
+      // such as when the game freezes and the speeds on both sides are high.
+      const limit = (3000 * distance(from, to)) / gap;
+      velocity = shorten(velocity, limit);
+      nextVelocity = shorten(nextVelocity, limit);
+    } else {
+      progress = Math.max(0, 1 - (times[i + 1] - time) / Math.min(gap, travel));
+      position = from.map((value, axis) => value + (to[axis] - value) * progress);
+    }
   }
+  position = position || hermite(from, velocity, to, nextVelocity, gap / 1000, progress);
   return { position, rotation: slerp(rotationAt(track.q, i), rotationAt(track.q, i + 1), progress) };
 }
 
@@ -99,6 +113,11 @@ function rotationAt(values, i) {
 
 function length(v) {
   return Math.hypot(v[0], v[1], v[2]);
+}
+
+function shorten(v, limit) {
+  const factor = Math.min(1, limit / (length(v) || 1));
+  return v.map((value) => value * factor);
 }
 
 function distance(a, b) {
