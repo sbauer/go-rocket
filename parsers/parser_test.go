@@ -1028,6 +1028,12 @@ func TestSentinelAndTypedErrors(t *testing.T) {
 		if !errors.Is(err, rocket.ErrUnknownClass) {
 			t.Fatalf("got %v, want errors.Is(ErrUnknownClass)", err)
 		}
+		// Unknown Default__ object routes through forClass with no cache or known parent.
+		defaultUnknown := unknownClassAtFrameReplay(0)
+		defaultUnknown.Objects[len(defaultUnknown.Objects)-1] = "Game.Default__UnknownArchetype"
+		if _, err := DecodeNetwork(defaultUnknown); !errors.Is(err, rocket.ErrUnknownClass) {
+			t.Fatalf("Default__ unknown class: got %v, want errors.Is(ErrUnknownClass)", err)
+		}
 		if _, _, err := spawnTrajectory("Unknown.Class"); !errors.Is(err, rocket.ErrUnknownClass) {
 			t.Fatalf("got %v, want errors.Is(ErrUnknownClass)", err)
 		}

@@ -537,7 +537,10 @@ func (lookup *attributeLookup) forObject(index int32) (*classAttributes, error) 
 			return lookup.forClass(classes[0])
 		}
 		if len(classes) > 1 {
-			return nil, fmt.Errorf("object %d %q has ambiguous class %q", index, name, candidate)
+			return nil, sentinelError{
+				sentinel: rocket.ErrUnknownClass,
+				msg:      fmt.Sprintf("object %d %q has ambiguous class %q", index, name, candidate),
+			}
 		}
 	}
 	return nil, sentinelError{
@@ -563,7 +566,10 @@ func (lookup *attributeLookup) forClass(name string) (*classAttributes, error) {
 			}
 		}
 	}
-	return nil, fmt.Errorf("class %q has no network cache", name)
+	return nil, sentinelError{
+		sentinel: rocket.ErrUnknownClass,
+		msg:      fmt.Sprintf("class %q has no network cache", name),
+	}
 }
 
 func isDecimal(value string) bool {
