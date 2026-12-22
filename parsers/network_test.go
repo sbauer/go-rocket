@@ -814,6 +814,54 @@ func TestDecodeNetworkWithOptionsErrorModes(t *testing.T) {
 			t.Fatalf("got %d frames, want 3", len(frames))
 		}
 	})
+
+	t.Run("trailing zero padding validates frame count", func(t *testing.T) {
+		buildPadded := func(numFrames int32) *rocket.Replay {
+			writer := &networkTestWriter{}
+			writer.frame(1.0, 0.1)
+			writer.write(0, 1)
+			writer.frame(0, 0)
+			writer.write(0, 1)
+
+			replay := networkTestReplay()
+			replay.Properties["NumFrames"].Value = numFrames
+			replay.NetworkData = writer.data
+			return replay
+		}
+
+		// Valid padding: 17 bytes (136 bits) can hold 2 minimal frames, so NumFrames=2 succeeds in both modes.
+		for _, mode := range []NetworkErrorMode{NetworkErrorStrict, NetworkErrorBestEffort} {
+			frames, err := DecodeNetworkWithOptions(buildPadded(2), NetworkDecodeOptions{ErrorMode: mode})
+			if err != nil {
+				t.Fatalf("mode %d with NumFrames=2: unexpected error %v", mode, err)
+			}
+			if len(frames) != 1 || frames[0].Time != 1.0 {
+				t.Fatalf("mode %d with NumFrames=2: got %+v, want 1 frame", mode, frames)
+			}
+		}
+
+		// Impossible frame count: 17 bytes (136 bits) cannot hold 3 frames (195 bits).
+		strictFrames, strictErr := DecodeNetworkWithOptions(buildPadded(3), NetworkDecodeOptions{
+			ErrorMode: NetworkErrorStrict,
+		})
+		if strictFrames != nil || strictErr == nil || !strings.Contains(strictErr.Error(), "NumFrames 3 exceeds network data length") {
+			t.Fatalf("strict mode with NumFrames=3: got (%+v, %v)", strictFrames, strictErr)
+		}
+
+		bestFrames, bestErr := DecodeNetworkWithOptions(buildPadded(3), NetworkDecodeOptions{
+			ErrorMode: NetworkErrorBestEffort,
+		})
+		if len(bestFrames) != 1 || bestFrames[0].Time != 1.0 {
+			t.Fatalf("best-effort mode with NumFrames=3: got %+v, want 1 preserved frame", bestFrames)
+		}
+		if bestErr == nil || !strings.Contains(bestErr.Error(), "NumFrames 3 exceeds network data length") {
+			t.Fatalf("best-effort mode with NumFrames=3: got err %v, want length mismatch", bestErr)
+		}
+		var netErr *NetworkDecodeError
+		if !errors.As(bestErr, &netErr) || netErr.Frame != -1 || netErr.DecodedFrames != 1 {
+			t.Fatalf("best-effort NetworkDecodeError = %+v, want Frame=-1 DecodedFrames=1", netErr)
+		}
+	})
 }
 
 func TestParseWithOptionsBestEffortNetwork(t *testing.T) {

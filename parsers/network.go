@@ -29,7 +29,7 @@ type NetworkDecodeOptions struct {
 // NetworkDecodeError reports a failure while decoding a replay's network stream.
 type NetworkDecodeError struct {
 	// Frame is the 0-based frame index where decoding failed, or -1 if the
-	// failure occurred before frame decoding began.
+	// failure is not tied to a specific frame.
 	Frame int
 	// DecodedFrames is the number of complete frames returned alongside this
 	// error (always 0 in strict mode).
@@ -114,8 +114,12 @@ func decodeNetworkWithOptions(replay *rocket.Replay, options NetworkDecodeOption
 	if maxChannels <= 0 {
 		return failSetup(fmt.Errorf("invalid MaxChannels %d", maxChannels))
 	}
-	if options.ErrorMode == NetworkErrorStrict && uint64(numFrames) > uint64(len(replay.NetworkData))*8/65 {
-		return failSetup(fmt.Errorf("NumFrames %d exceeds network data length", numFrames))
+	var lengthErr error
+	if uint64(numFrames) > uint64(len(replay.NetworkData))*8/65 {
+		lengthErr = fmt.Errorf("NumFrames %d exceeds network data length", numFrames)
+		if options.ErrorMode == NetworkErrorStrict {
+			return failSetup(lengthErr)
+		}
 	}
 	if numFrames == 0 {
 		return []rocket.NetworkFrame{}, nil
@@ -151,6 +155,13 @@ func decodeNetworkWithOptions(replay *rocket.Replay, options NetworkDecodeOption
 			break
 		}
 		frames = append(frames, frame)
+	}
+	if lengthErr != nil {
+		return frames, &NetworkDecodeError{
+			Frame:         -1,
+			DecodedFrames: len(frames),
+			Err:           lengthErr,
+		}
 	}
 	return frames, nil
 }
