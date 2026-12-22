@@ -3,6 +3,7 @@ package parsers
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"io"
 	"math"
 	"os"
@@ -157,6 +158,88 @@ func Test32BitSafeBoundsHelpers(t *testing.T) {
 	bbr := bitByteReader{reader: &bitReader{data: make([]byte, 10), byteOffset: 2, bitOffset: 3}}
 	if got := bbr.Len(); got != 7 {
 		t.Fatalf("bitByteReader.Len() = %d, want 7", got)
+	}
+}
+
+func TestParseNetCacheTruncatedRecords(t *testing.T) {
+	putInt32 := func(buf *bytes.Buffer, v int32) {
+		var raw [4]byte
+		binary.LittleEndian.PutUint32(raw[:], uint32(v))
+		buf.Write(raw[:])
+	}
+
+	t.Run("truncated after entry ObjectIndex returns ErrUnexpectedEOF", func(t *testing.T) {
+		var buf bytes.Buffer
+		putInt32(&buf, 1)  // count
+		putInt32(&buf, 42) // ObjectIndex only
+		bp := &BodyParser{reader: bytes.NewReader(buf.Bytes())}
+		_, err := bp.parseNetCache()
+		if !errors.Is(err, io.ErrUnexpectedEOF) {
+			t.Fatalf("got %v, want io.ErrUnexpectedEOF", err)
+		}
+	})
+
+	t.Run("truncated after entry ParentID returns ErrUnexpectedEOF", func(t *testing.T) {
+		var buf bytes.Buffer
+		putInt32(&buf, 1)  // count
+		putInt32(&buf, 42) // ObjectIndex
+		putInt32(&buf, 7)  // ParentID only
+		bp := &BodyParser{reader: bytes.NewReader(buf.Bytes())}
+		_, err := bp.parseNetCache()
+		if !errors.Is(err, io.ErrUnexpectedEOF) {
+			t.Fatalf("got %v, want io.ErrUnexpectedEOF", err)
+		}
+	})
+
+	t.Run("truncated after property ObjectIndex returns ErrUnexpectedEOF", func(t *testing.T) {
+		var buf bytes.Buffer
+		putInt32(&buf, 1)  // count
+		putInt32(&buf, 42) // ObjectIndex
+		putInt32(&buf, 0)  // ParentID
+		putInt32(&buf, 1)  // CacheID
+		putInt32(&buf, 1)  // propertyCount
+		putInt32(&buf, 99) // property ObjectIndex only
+		bp := &BodyParser{reader: bytes.NewReader(buf.Bytes())}
+		_, err := bp.parseNetCache()
+		if !errors.Is(err, io.ErrUnexpectedEOF) {
+			t.Fatalf("got %v, want io.ErrUnexpectedEOF", err)
+		}
+	})
+
+	t.Run("empty before entry returns EOF", func(t *testing.T) {
+		var buf bytes.Buffer
+		putInt32(&buf, 1) // count
+		bp := &BodyParser{reader: bytes.NewReader(buf.Bytes())}
+		_, err := bp.parseNetCache()
+		if !errors.Is(err, io.EOF) {
+			t.Fatalf("got %v, want io.EOF", err)
+		}
+	})
+}
+
+type trailingErrorReader struct {
+	data []byte
+	err  error
+}
+
+func (r *trailingErrorReader) Read(p []byte) (int, error) {
+	if len(r.data) == 0 {
+		return 0, r.err
+	}
+	n := copy(p, r.data)
+	r.data = r.data[n:]
+	if len(r.data) == 0 {
+		return n, r.err
+	}
+	return n, nil
+}
+
+func TestReadPreservesFinalNonEOFError(t *testing.T) {
+	errReadChecksum := errors.New("stream checksum failed")
+	body := emptyBody(t)
+	src := &mockSource{reader: &trailingErrorReader{data: body, err: errReadChecksum}}
+	if _, err := NewBodyParser(src).Parse(); !errors.Is(err, errReadChecksum) {
+		t.Fatalf("got %v, want errors.Is(err, %v)", err, errReadChecksum)
 	}
 }
 

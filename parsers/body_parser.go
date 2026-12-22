@@ -2,6 +2,7 @@ package parsers
 
 import (
 	"bytes"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -267,18 +268,11 @@ func (bodyParser *BodyParser) parseNetCache() ([]*rocket.ClassNetCache, error) {
 		return nil, err
 	}
 
+	var headerBuf [12]byte
+	var propertyBuf [8]byte
 	cache := make([]*rocket.ClassNetCache, 0)
 	for i := int32(0); i < count; i++ {
-		objectIndex, err := readInt32(bodyParser.reader)
-		if err != nil {
-			return nil, fmt.Errorf("cache %d: %w", i, err)
-		}
-		parentID, err := readInt32(bodyParser.reader)
-		if err != nil {
-			return nil, fmt.Errorf("cache %d: %w", i, err)
-		}
-		cacheID, err := readInt32(bodyParser.reader)
-		if err != nil {
+		if _, err := io.ReadFull(bodyParser.reader, headerBuf[:]); err != nil {
 			return nil, fmt.Errorf("cache %d: %w", i, err)
 		}
 
@@ -287,23 +281,18 @@ func (bodyParser *BodyParser) parseNetCache() ([]*rocket.ClassNetCache, error) {
 			return nil, fmt.Errorf("cache %d property count: %w", i, err)
 		}
 		entry := &rocket.ClassNetCache{
-			ObjectIndex: objectIndex,
-			ParentID:    parentID,
-			CacheID:     cacheID,
+			ObjectIndex: int32(binary.LittleEndian.Uint32(headerBuf[0:4])),
+			ParentID:    int32(binary.LittleEndian.Uint32(headerBuf[4:8])),
+			CacheID:     int32(binary.LittleEndian.Uint32(headerBuf[8:12])),
 			Properties:  make([]*rocket.NetCacheProperty, 0),
 		}
 		for j := int32(0); j < propertyCount; j++ {
-			propObjIdx, err := readInt32(bodyParser.reader)
-			if err != nil {
-				return nil, fmt.Errorf("cache %d property %d: %w", i, j, err)
-			}
-			streamID, err := readInt32(bodyParser.reader)
-			if err != nil {
+			if _, err := io.ReadFull(bodyParser.reader, propertyBuf[:]); err != nil {
 				return nil, fmt.Errorf("cache %d property %d: %w", i, j, err)
 			}
 			entry.Properties = append(entry.Properties, &rocket.NetCacheProperty{
-				ObjectIndex: propObjIdx,
-				StreamID:    streamID,
+				ObjectIndex: int32(binary.LittleEndian.Uint32(propertyBuf[0:4])),
+				StreamID:    int32(binary.LittleEndian.Uint32(propertyBuf[4:8])),
 			})
 		}
 		cache = append(cache, entry)

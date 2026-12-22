@@ -582,11 +582,19 @@ func read(reader io.Reader, numberOfBytes int64) ([]byte, error) {
 	}
 	if numberOfBytes <= maxDirectReadAlloc {
 		data := make([]byte, numberOfBytes)
-		if _, err := io.ReadFull(reader, data); err != nil {
-			if err == io.EOF {
-				return nil, io.ErrUnexpectedEOF
+		var total int
+		for total < len(data) {
+			n, err := reader.Read(data[total:])
+			total += n
+			if err != nil {
+				if err == io.EOF {
+					if total == len(data) {
+						return data, nil
+					}
+					return nil, io.ErrUnexpectedEOF
+				}
+				return nil, err
 			}
-			return nil, err
 		}
 		return data, nil
 	}
