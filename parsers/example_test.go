@@ -2,8 +2,8 @@ package parsers_test
 
 import (
 	"fmt"
-	"io/ioutil"
 	"log"
+	"os"
 
 	"github.com/sbauer/go-rocket/parsers"
 )
@@ -21,7 +21,7 @@ func ExampleParseFile() {
 }
 
 func ExampleParseBytes() {
-	data, err := ioutil.ReadFile("../samples/first.replay")
+	data, err := os.ReadFile("../samples/first.replay")
 	if err != nil {
 		log.Fatal(err)
 	}

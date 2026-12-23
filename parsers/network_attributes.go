@@ -211,13 +211,43 @@ func (reader bitByteReader) Read(buffer []byte) (int, error) {
 }
 
 func (reader bitByteReader) Len() int {
-	return ((len(reader.reader.data)-reader.reader.byteOffset)*8 - int(reader.reader.bitOffset)) / 8
+	return remainingWholeBytes(len(reader.reader.data), reader.reader.byteOffset, reader.reader.bitOffset)
+}
+
+func remainingWholeBytes(dataLen, byteOffset int, bitOffset uint8) int {
+	if byteOffset >= dataLen {
+		return 0
+	}
+	rem := dataLen - byteOffset
+	if bitOffset != 0 {
+		rem--
+	}
+	return rem
 }
 
 func (reader *bitReader) readBytes(count int) ([]byte, error) {
+	if count < 0 {
+		return nil, fmt.Errorf("negative byte count: %d", count)
+	}
+	if count == 0 {
+		return []byte{}, nil
+	}
+	avail := remainingWholeBytes(len(reader.data), reader.byteOffset, reader.bitOffset)
+	if avail == 0 {
+		return nil, io.EOF
+	}
+	if count > avail {
+		return nil, io.ErrUnexpectedEOF
+	}
 	data := make([]byte, count)
-	_, err := io.ReadFull(bitByteReader{reader}, data)
-	return data, err
+	for i := range data {
+		value, err := reader.readByte()
+		if err != nil {
+			return nil, err
+		}
+		data[i] = value
+	}
+	return data, nil
 }
 
 func (reader *bitReader) readFixedText(count int) (string, error) {

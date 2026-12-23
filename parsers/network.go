@@ -115,7 +115,7 @@ func decodeNetworkWithOptions(replay *rocket.Replay, options NetworkDecodeOption
 		return failSetup(fmt.Errorf("invalid MaxChannels %d", maxChannels))
 	}
 	var lengthErr error
-	if uint64(numFrames) > uint64(len(replay.NetworkData))*8/65 {
+	if uint64(numFrames) > maxNetworkFrames(len(replay.NetworkData)) {
 		lengthErr = fmt.Errorf("NumFrames %d exceeds network data length", numFrames)
 		if options.ErrorMode == NetworkErrorStrict {
 			return failSetup(lengthErr)
@@ -135,7 +135,7 @@ func decodeNetworkWithOptions(replay *rocket.Replay, options NetworkDecodeOption
 		actors:      make(map[int32]*classAttributes),
 		maxChannels: uint64(maxChannels),
 	}
-	frames := make([]rocket.NetworkFrame, 0)
+	frames := make([]rocket.NetworkFrame, 0, initialFrameCapacity(numFrames, len(replay.NetworkData)))
 	for index := int32(0); index < numFrames; index++ {
 		frame, done, err := decoder.readFrame()
 		if err != nil {
@@ -164,6 +164,29 @@ func decodeNetworkWithOptions(replay *rocket.Replay, options NetworkDecodeOption
 		}
 	}
 	return frames, nil
+}
+
+const maxInitialFrameCapacity = 65536
+
+func maxNetworkFrames(dataLen int) uint64 {
+	if dataLen <= 0 {
+		return 0
+	}
+	return uint64(dataLen) * 8 / 65
+}
+
+func initialFrameCapacity(numFrames int32, dataLen int) int {
+	if numFrames <= 0 {
+		return 0
+	}
+	capU64 := uint64(numFrames)
+	if maxFrames := maxNetworkFrames(dataLen); capU64 > maxFrames {
+		capU64 = maxFrames
+	}
+	if capU64 > maxInitialFrameCapacity {
+		capU64 = maxInitialFrameCapacity
+	}
+	return int(capU64)
 }
 
 func networkIntProperty(replay *rocket.Replay, name string, fallback int32) (int32, error) {

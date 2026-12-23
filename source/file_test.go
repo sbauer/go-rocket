@@ -1,18 +1,20 @@
 package source
 
 import (
+	"bytes"
 	"errors"
-	"io/ioutil"
+	"io"
 	"os"
+	"path/filepath"
 	"testing"
-
-	"github.com/stretchr/testify/assert"
 )
 
 func TestFileSourceError_Should_Return_Error(t *testing.T) {
 	badFileSource := &FileSource{error: errors.New("bad file")}
 
-	assert.NotNil(t, badFileSource.Error())
+	if badFileSource.Error() == nil {
+		t.Fatal("expected error from FileSource")
+	}
 	if badFileSource.Reader() != nil {
 		t.Fatalf("expected untyped nil reader, got %#v", badFileSource.Reader())
 	}
@@ -21,51 +23,55 @@ func TestFileSourceError_Should_Return_Error(t *testing.T) {
 func TestFileSource_Should_Return_Error_If_No_File(t *testing.T) {
 	fileSource := FromFile("../samples/not.there")
 
-	assert.NotNil(t, fileSource.Error())
+	if fileSource.Error() == nil {
+		t.Fatal("expected error for missing file")
+	}
 	if fileSource.Reader() != nil {
 		t.Fatalf("expected untyped nil reader, got %#v", fileSource.Reader())
 	}
 }
 
 func TestFileSource_Should_Return_Error_And_Nil_Reader_On_Read_Failure(t *testing.T) {
-	dir, err := ioutil.TempDir("", "go-rocket-source-test")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer os.RemoveAll(dir)
+	dir := t.TempDir()
 
 	fileSource := FromFile(dir)
 
-	assert.NotNil(t, fileSource.Error())
+	if fileSource.Error() == nil {
+		t.Fatal("expected error when reading a directory")
+	}
 	if fileSource.Reader() != nil {
 		t.Fatalf("expected untyped nil reader, got %#v", fileSource.Reader())
 	}
 }
 
 func TestFileSource_Should_Read_Valid_File_With_Len(t *testing.T) {
-	file, err := ioutil.TempFile("", "go-rocket-source-test")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer os.Remove(file.Name())
-
+	path := filepath.Join(t.TempDir(), "replay.replay")
 	want := []byte("replay-data")
-	if _, err := file.Write(want); err != nil {
-		t.Fatal(err)
-	}
-	if err := file.Close(); err != nil {
+	if err := os.WriteFile(path, want, 0600); err != nil {
 		t.Fatal(err)
 	}
 
-	fileSource := FromFile(file.Name())
-	assert.Nil(t, fileSource.Error())
-	assert.NotNil(t, fileSource.Reader())
+	fileSource := FromFile(path)
+	if fileSource.Error() != nil {
+		t.Fatalf("unexpected error: %v", fileSource.Error())
+	}
+	if fileSource.Reader() == nil {
+		t.Fatal("expected non-nil reader")
+	}
 
 	sized, ok := fileSource.Reader().(interface{ Len() int })
-	assert.True(t, ok, "reader should implement Len() int")
-	assert.Equal(t, len(want), sized.Len())
+	if !ok {
+		t.Fatal("reader should implement Len() int")
+	}
+	if sized.Len() != len(want) {
+		t.Fatalf("Len() = %d, want %d", sized.Len(), len(want))
+	}
 
-	got, err := ioutil.ReadAll(fileSource.Reader())
-	assert.Nil(t, err)
-	assert.Equal(t, want, got)
+	got, err := io.ReadAll(fileSource.Reader())
+	if err != nil {
+		t.Fatalf("ReadAll: %v", err)
+	}
+	if !bytes.Equal(got, want) {
+		t.Fatalf("got %q, want %q", got, want)
+	}
 }

@@ -3,7 +3,6 @@ package source
 import (
 	"bytes"
 	"io"
-	"io/ioutil"
 	"os"
 )
 
@@ -35,7 +34,7 @@ func FromFile(fileName string) Source {
 	}
 	defer file.Close()
 
-	data, readError := ioutil.ReadAll(file)
+	data, readError := io.ReadAll(file)
 	if readError != nil {
 		source.error = readError
 		return source

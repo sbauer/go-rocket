@@ -5,7 +5,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"io"
-	"io/ioutil"
+	"os"
 	"strconv"
 	"strings"
 	"testing"
@@ -150,7 +150,7 @@ func TestParseReplayFixtures(t *testing.T) {
 }
 
 func TestParseUsesOneSourceReader(t *testing.T) {
-	data, err := ioutil.ReadFile("../samples/first.replay")
+	data, err := os.ReadFile("../samples/first.replay")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -184,7 +184,7 @@ func TestParseFileWithOptions(t *testing.T) {
 }
 
 func TestParseRejectsTruncatedReplay(t *testing.T) {
-	data, err := ioutil.ReadFile("../samples/first.replay")
+	data, err := os.ReadFile("../samples/first.replay")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -200,7 +200,7 @@ func TestParseRejectsTruncatedReplay(t *testing.T) {
 }
 
 func TestParseRejectsNegativeSectionSizes(t *testing.T) {
-	data, err := ioutil.ReadFile("../samples/first.replay")
+	data, err := os.ReadFile("../samples/first.replay")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -223,7 +223,7 @@ func TestAdditionalFixturesRejectMalformedData(t *testing.T) {
 		{"MaxNumJumps", 20},
 	} {
 		t.Run(sample.name, func(t *testing.T) {
-			data, err := ioutil.ReadFile("../samples/boxcars/" + sample.name + ".replay")
+			data, err := os.ReadFile("../samples/boxcars/" + sample.name + ".replay")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -264,7 +264,7 @@ func TestAdditionalFixturesRejectMalformedData(t *testing.T) {
 }
 
 func TestParseValidatesSectionCRCs(t *testing.T) {
-	data, err := ioutil.ReadFile("../samples/first.replay")
+	data, err := os.ReadFile("../samples/first.replay")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -293,7 +293,7 @@ func TestParseValidatesSectionCRCs(t *testing.T) {
 }
 
 func TestParseCRCValidationOptions(t *testing.T) {
-	data, err := ioutil.ReadFile("../samples/first.replay")
+	data, err := os.ReadFile("../samples/first.replay")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -901,7 +901,7 @@ func TestBodyParserReportsTruncatedEntries(t *testing.T) {
 }
 
 func TestParseBytesAndParseReader(t *testing.T) {
-	data, err := ioutil.ReadFile("../samples/first.replay")
+	data, err := os.ReadFile("../samples/first.replay")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -963,7 +963,7 @@ func TestParseBytesAndParseReader(t *testing.T) {
 
 func TestSentinelAndTypedErrors(t *testing.T) {
 	t.Run("CRCMismatchError matches ErrCRCMismatch", func(t *testing.T) {
-		data, err := ioutil.ReadFile("../samples/first.replay")
+		data, err := os.ReadFile("../samples/first.replay")
 		if err != nil {
 			t.Fatal(err)
 		}

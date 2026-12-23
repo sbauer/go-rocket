@@ -2,6 +2,7 @@ package parsers
 
 import (
 	"bytes"
+	"encoding/binary"
 	"fmt"
 	"io"
 
@@ -9,10 +10,12 @@ import (
 )
 
 type bodyParser struct {
-	reader        io.Reader
-	crcValidation CRCValidationMode
-	crc           uint32
-	data          []byte
+	reader          io.Reader
+	crcValidation   CRCValidationMode
+	maxBodyBytes    int64
+	maxNetworkBytes int64
+	crc             uint32
+	data            []byte
 }
 
 type bodyParserResult struct {
@@ -177,6 +180,9 @@ func (bodyParser *bodyParser) parseNetworkData() ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	if bodyParser.maxNetworkBytes > 0 && int64(networkSize) > bodyParser.maxNetworkBytes {
+		return nil, fmt.Errorf("network data size %d exceeds limit %d", networkSize, bodyParser.maxNetworkBytes)
+	}
 
 	return read(bodyParser.reader, int64(networkSize))
 }
@@ -239,14 +245,11 @@ func (bodyParser *bodyParser) parseNetCache() ([]*rocket.ClassNetCache, error) {
 		return nil, err
 	}
 
+	var headerBuf [12]byte
+	var propertyBuf [8]byte
 	cache := make([]*rocket.ClassNetCache, 0)
 	for i := int32(0); i < count; i++ {
-		var header struct {
-			ObjectIndex int32
-			ParentID    int32
-			CacheID     int32
-		}
-		if err := readAsType(bodyParser.reader, &header); err != nil {
+		if _, err := io.ReadFull(bodyParser.reader, headerBuf[:]); err != nil {
 			return nil, fmt.Errorf("cache %d: %w", i, err)
 		}
 
@@ -255,17 +258,19 @@ func (bodyParser *bodyParser) parseNetCache() ([]*rocket.ClassNetCache, error) {
 			return nil, fmt.Errorf("cache %d property count: %w", i, err)
 		}
 		entry := &rocket.ClassNetCache{
-			ObjectIndex: header.ObjectIndex,
-			ParentID:    header.ParentID,
-			CacheID:     header.CacheID,
+			ObjectIndex: int32(binary.LittleEndian.Uint32(headerBuf[0:4])),
+			ParentID:    int32(binary.LittleEndian.Uint32(headerBuf[4:8])),
+			CacheID:     int32(binary.LittleEndian.Uint32(headerBuf[8:12])),
 			Properties:  make([]*rocket.NetCacheProperty, 0),
 		}
 		for j := int32(0); j < propertyCount; j++ {
-			property := &rocket.NetCacheProperty{}
-			if err := readAsType(bodyParser.reader, property); err != nil {
+			if _, err := io.ReadFull(bodyParser.reader, propertyBuf[:]); err != nil {
 				return nil, fmt.Errorf("cache %d property %d: %w", i, j, err)
 			}
-			entry.Properties = append(entry.Properties, property)
+			entry.Properties = append(entry.Properties, &rocket.NetCacheProperty{
+				ObjectIndex: int32(binary.LittleEndian.Uint32(propertyBuf[0:4])),
+				StreamID:    int32(binary.LittleEndian.Uint32(propertyBuf[4:8])),
+			})
 		}
 		cache = append(cache, entry)
 	}
@@ -276,6 +281,9 @@ func (bodyParser *bodyParser) initializeBuffer(reader io.Reader) error {
 	size, err := readCount(reader)
 	if err != nil {
 		return fmt.Errorf("body size: %w", err)
+	}
+	if bodyParser.maxBodyBytes > 0 && int64(size) > bodyParser.maxBodyBytes {
+		return fmt.Errorf("body size %d exceeds limit %d", size, bodyParser.maxBodyBytes)
 	}
 	bodyParser.crc, err = readUInt32(reader)
 	if err != nil {
