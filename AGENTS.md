@@ -28,7 +28,7 @@ Repository-specific guidelines for working on `go-rocket`.
 
 ## Pull Request & Merge Workflow
 
-- **Claim an issue as you begin it.** First check its comments, the open pull requests and recent branches, so that your work doesn't overlap with someone else's. Then comment on the issue that you are working on it, and name your branch. If it is already claimed, don't start another version.
+- **Claim an issue as you begin it.** First check its comments, the open pull requests and recent branches, so that your work doesn't overlap with someone else's. Then assign the issue to the GitHub account you work as (`gh issue edit <number> --add-assignee @me`), and comment on it that you are working on it, with the name of your branch. If it is already claimed, don't start another version.
 - Open pull requests against `main` from focused topic branches and link the relevant issue (`Fixes #<n>`).
 - **Auto-merge after two clean reviews:** Applies **only** to non-draft PRs opened by the repository owner (`sbauer`) from a branch in this repository (never fork PRs or PRs from external authors, which require explicit maintainer approval). You may automatically squash-merge once **all** of the following are true for a captured `<verified-sha>`:
   1. All CI checks (`Go 1.24.x`, `Go stable`, `Boxcars corpus`) are green on `<verified-sha>`.
