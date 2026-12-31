@@ -25,9 +25,8 @@ type actor struct {
 	name     string
 	uniqueID *rocket.UniqueID
 
-	pickup       pickupState // Boost pads: the last known one.
-	amount       *float64    // Boost components.
-	amountSent   bool        // The amount is not in scan.boost yet.
+	amount       *float64 // Boost components.
+	amountSent   bool     // The amount is not in scan.boost yet.
 	boosting     bool
 	unlimited    bool
 	boostChanged bool   // The change is not in scan.boost yet.
@@ -78,6 +77,14 @@ type (
 		car   int32
 		state int
 	}
+	// padChange is a boost pad being taken or coming back.
+	padChange struct {
+		frame   int
+		pad     string // The object of the pad.
+		car     *actor // Who took it. Nil when it comes back or the car is unknown.
+		taken   bool
+		spawned bool // The state came with a new actor for the pad, so it can be old.
+	}
 	// carry is a period in which a ball is attached to a car.
 	carry struct {
 		start, end int // The first and last frame.
@@ -102,16 +109,18 @@ type scan struct {
 	drivers map[*actor]*actor        // The last known player actor of each car.
 	stats   map[*actor][]statChange
 
-	scores    []teamScore
-	clock     []Clock // Time holds the frame.
-	countdown []Countdown
-	phases    []Phase
-	timer     []Countdown // Only the start and end of each countdown.
-	boost     []boostChange
-	pickups   []pickup
-	demos     []*demolition
-	openDemos []*demolition      // Those without both players yet.
-	carries   map[*actor][]carry // By ball.
+	scores     []teamScore
+	clock      []Clock // Time holds the frame.
+	countdown  []Countdown
+	phases     []Phase
+	timer      []Countdown // Only the start and end of each countdown.
+	boost      []boostChange
+	pickups    []pickup
+	pads       map[string]pickupState // The last state of each pad, by object.
+	padChanges []padChange
+	demos      []*demolition
+	openDemos  []*demolition      // Those without both players yet.
+	carries    map[*actor][]carry // By ball.
 
 	attachments  []attachment      // Of the current frame.
 	carrying     map[*actor]*actor // The balls that components hold.
@@ -135,7 +144,7 @@ func newScan(replay *rocket.Replay) *scan {
 		replay: replay, live: make(map[int32]*actor), instances: make(map[int32]int),
 		tracked: make(map[trajectoryKey]*actor), drivers: make(map[*actor]*actor),
 		stats: make(map[*actor][]statChange), latestBoost: make(map[*actor]*actor),
-		carries: make(map[*actor][]carry), carrying: make(map[*actor]*actor),
+		carries: make(map[*actor][]carry), carrying: make(map[*actor]*actor), pads: make(map[string]pickupState),
 	}
 }
 
@@ -188,7 +197,6 @@ func (s *scan) spawn(frame, last int, id int32, spawn *rocket.SpawnedActor) {
 	}
 	spawned := &actor{
 		spawn: spawn, object: s.object(spawn.ObjectIndex), start: frame, end: last, player: noActor, vehicle: noActor,
-		pickup: pickupState{car: noActor},
 	}
 	if spawn.Kind != "" {
 		spawned.instance = s.instances[id]
@@ -389,20 +397,27 @@ func (s *scan) reportCarries(frame int) {
 	}
 }
 
-// pickUp records that a car took a boost pad. Keyframes repeat the state of
-// every pad, which is not another pickup.
+// pickUp records that a car took a boost pad or that it came back. A pad is
+// taken while its state names a car, which can be one that is gone. Keyframes
+// repeat the state of every pad, and so does a new actor for the same pad,
+// which is not another change.
 func (s *scan) pickUp(frame int, pad *actor, instigator *int32, state int) {
+	if !strings.Contains(pad.object, "VehiclePickup_Boost") {
+		return
+	}
 	next := pickupState{noActor, state}
 	if instigator != nil {
 		next.car = *instigator
 	}
-	if next == pad.pickup || !strings.Contains(pad.object, "VehiclePickup_Boost") {
+	if last, ok := s.pads[pad.object]; ok && next == last {
 		return
 	}
-	pad.pickup = next
-	if car := s.live[next.car]; car != nil {
+	s.pads[pad.object] = next
+	car := s.live[next.car]
+	if car != nil {
 		s.pickups = append(s.pickups, pickup{frame, car})
 	}
+	s.padChanges = append(s.padChanges, padChange{frame, pad.object, car, instigator != nil, frame == pad.start})
 }
 
 // maxRefillDelay is how many frames after a pickup the new amount can arrive.

@@ -30,6 +30,9 @@ type Timeline struct {
 	Goals []Goal `json:"goals"`
 	Demos []Demo `json:"demos"`
 	Cuts  []Cut  `json:"cuts"`
+
+	Pads    []Pad    `json:"pads"`
+	Pickups []Pickup `json:"pickups"`
 }
 
 // Player is someone who drove a car. Other parts of a Timeline refer to
@@ -135,4 +138,23 @@ type Demo struct {
 type Cut struct {
 	Time    int `json:"t"`
 	Skipped int `json:"skipped"` // Milliseconds missing from the recording.
+}
+
+// Pad is a boost pad that a car took. The game does not say where pads are, so
+// Location is where the cars that took it were, on average: an X, Y, Z triple in
+// Unreal units that can be off by a few hundred units.
+type Pad struct {
+	Name     string `json:"name"` // The game's name for it, such as "VehiclePickup_Boost_TA_21".
+	Location []int  `json:"p"`
+}
+
+// Pickup is a change of a boost pad, which refers to its index in
+// Timeline.Pads. All pads are there at the start. While Taken is false the pad
+// is back. Player is who took it, and nil when it comes back or when the
+// player is not in Timeline.Players.
+type Pickup struct {
+	Time   int  `json:"t"`
+	Pad    int  `json:"pad"`
+	Taken  bool `json:"taken"`
+	Player *int `json:"player"`
 }

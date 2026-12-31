@@ -249,6 +249,21 @@ func checkTimeline(t *testing.T, replay *rocket.Replay, timeline *Timeline) {
 		}
 	}
 
+	// Pads alternate between taken and back, and only a taken one has a player.
+	taken := make(map[int]bool)
+	for _, pickup := range timeline.Pickups {
+		if pickup.Pad < 0 || pickup.Pad >= len(timeline.Pads) || len(timeline.Pads[pickup.Pad].Location) != 3 {
+			t.Fatalf("pickup %+v refers to no pad", pickup)
+		}
+		if !pickup.Taken && (!taken[pickup.Pad] || pickup.Player != nil) {
+			t.Errorf("pad %d comes back at %d while %v by %v", pickup.Pad, pickup.Time, taken[pickup.Pad], pickup.Player)
+		}
+		if pickup.Player != nil && (*pickup.Player < 0 || *pickup.Player >= len(timeline.Players)) {
+			t.Errorf("pickup %+v refers to no player", pickup)
+		}
+		taken[pickup.Pad] = pickup.Taken
+	}
+
 	for name, times := range eventTimes(timeline) {
 		if !sort.IntsAreSorted(times) || len(times) > 0 && (times[0] < 0 || times[len(times)-1] > timeline.Duration) {
 			t.Errorf("%s times are out of order or range: %v", name, times)
@@ -693,6 +708,163 @@ func TestScanBoostPickups(t *testing.T) {
 		})
 	}
 }
+
+// standardPads are the X and Y of the boost pads in most arenas.
+var standardPads = [][2]float64{
+	{3584, 0}, {-3584, 0}, {3072, 4096}, {-3072, 4096}, {3072, -4096}, {-3072, -4096},
+	{0, -4240}, {-1792, -4184}, {1792, -4184}, {-940, -3308}, {940, -3308}, {0, -2816}, {-3584, -2484}, {3584, -2484},
+	{-1788, -2300}, {1788, -2300}, {-2048, -1036}, {0, -1024}, {2048, -1036}, {-1024, 0}, {1024, 0}, {-2048, 1036},
+	{0, 1024}, {2048, 1036}, {-1788, 2300}, {1788, 2300}, {-3584, 2484}, {3584, 2484}, {0, 2816}, {-940, 3310},
+	{940, 3308}, {0, 4240}, {-1792, 4184}, {1792, 4184},
+}
+
+func TestBuildPadsReplays(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		pads int
+	}{{"first", 28}, {"second", 34}, {"third", 34}, {"boxcars/ClearedHonorDuel", 34}, {"boxcars/d52eb", 34}} {
+		t.Run(tt.name, func(t *testing.T) {
+			replay, err := parsers.ParseFile("../samples/"+tt.name+".replay", parsers.ParseOptions{DecodeNetwork: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			timeline, err := Build(replay)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(timeline.Pads) != tt.pads {
+				t.Fatalf("got %d pads, want %d", len(timeline.Pads), tt.pads)
+			}
+			found := make(map[int]string)
+			for _, pad := range timeline.Pads {
+				nearest, distance := -1, math.Inf(1)
+				for i, at := range standardPads {
+					if d := math.Hypot(at[0]-float64(pad.Location[0]), at[1]-float64(pad.Location[1])); d < distance {
+						nearest, distance = i, d
+					}
+				}
+				if distance > 350 {
+					t.Errorf("pad %s at %v is %.0f from the nearest one", pad.Name, pad.Location, distance)
+				}
+				if other, ok := found[nearest]; ok {
+					t.Errorf("pads %s and %s are both at %v", other, pad.Name, standardPads[nearest])
+				}
+				found[nearest] = pad.Name
+			}
+			for _, pickup := range timeline.Pickups {
+				if pickup.Taken && pickup.Player == nil {
+					t.Errorf("pickup %+v has no player", pickup)
+				}
+			}
+		})
+	}
+}
+
+func TestBuildPads(t *testing.T) {
+	const newer, older = "TAGame.VehiclePickup_TA:NewReplicatedPickupData", "TAGame.VehiclePickup_TA:ReplicatedPickupData"
+	const car, driver, pad, other, again = 0, 1, 2, 3, 4
+	type update struct {
+		frame int
+		id    int32
+		value interface{}
+	}
+	takenBy := func(id int32, count byte) rocket.PickupNew { return rocket.PickupNew{Instigator: &id, PickedUp: count} }
+	back := rocket.PickupNew{PickedUp: 255}
+	player := 0
+	for _, tt := range []struct {
+		name    string
+		spawns  map[int32]int // Pad actors that spawn later, by frame.
+		updates []update
+		pads    []Pad
+		want    []Pickup
+	}{
+		{"taken and back", nil, []update{{0, pad, back}, {2, pad, takenBy(car, 1)}, {6, pad, back}},
+			[]Pad{{"VehiclePickup_Boost_TA_1", []int{200, 0, 17}}},
+			[]Pickup{{200, 0, true, &player}, {600, 0, false, nil}}},
+		{"older replay", nil, []update{
+			{2, pad, rocket.Pickup{Instigator: ptr(int32(car)), PickedUp: true}}, {6, pad, rocket.Pickup{PickedUp: true}},
+		}, []Pad{{"VehiclePickup_Boost_TA_1", []int{200, 0, 17}}},
+			[]Pickup{{200, 0, true, &player}, {600, 0, false, nil}}},
+		{"repeated at a keyframe", nil, []update{{2, pad, takenBy(car, 1)}, {4, pad, takenBy(car, 1)}, {6, pad, back}},
+			[]Pad{{"VehiclePickup_Boost_TA_1", []int{200, 0, 17}}},
+			[]Pickup{{200, 0, true, &player}, {600, 0, false, nil}}},
+		{"repeated by a new actor", map[int32]int{again: 4},
+			[]update{{2, pad, takenBy(car, 1)}, {4, again, takenBy(car, 1)}, {6, again, back}},
+			[]Pad{{"VehiclePickup_Boost_TA_1", []int{200, 0, 17}}},
+			[]Pickup{{200, 0, true, &player}, {600, 0, false, nil}}},
+		{"new actor without the car", map[int32]int{again: 4},
+			[]update{{2, pad, takenBy(car, 1)}, {4, again, takenBy(-1, 1)}, {5, again, back}},
+			[]Pad{{"VehiclePickup_Boost_TA_1", []int{200, 0, 17}}},
+			[]Pickup{{200, 0, true, &player}, {500, 0, false, nil}}},
+		{"new actor with an old count", map[int32]int{again: 4},
+			[]update{{2, pad, takenBy(car, 1)}, {3, pad, back}, {4, again, takenBy(-1, 1)}, {5, again, back}},
+			[]Pad{{"VehiclePickup_Boost_TA_1", []int{200, 0, 17}}},
+			[]Pickup{{200, 0, true, &player}, {300, 0, false, nil}}},
+		{"averaged over pickups", nil, []update{{2, pad, takenBy(car, 1)}, {3, pad, back}, {8, pad, takenBy(car, 3)}},
+			[]Pad{{"VehiclePickup_Boost_TA_1", []int{500, 0, 17}}},
+			[]Pickup{{200, 0, true, &player}, {300, 0, false, nil}, {800, 0, true, &player}}},
+		{"first seen taken", map[int32]int{again: 8},
+			[]update{{2, pad, takenBy(car, 1)}, {3, pad, back}, {8, again, takenBy(car, 1)}},
+			[]Pad{{"VehiclePickup_Boost_TA_1", []int{200, 0, 17}}},
+			[]Pickup{{200, 0, true, &player}, {300, 0, false, nil}, {800, 0, true, &player}}},
+		{"only seen taken", map[int32]int{pad: 8}, []update{{8, pad, takenBy(car, 1)}},
+			[]Pad{{"VehiclePickup_Boost_TA_1", []int{800, 0, 17}}},
+			[]Pickup{{800, 0, true, &player}}},
+		{"another item", nil, []update{{2, other, takenBy(car, 1)}}, []Pad{}, []Pickup{}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			s := newScan(&rocket.Replay{Objects: []string{
+				car: "Car", driver: "PRI", pad: "Stadium_P.TheWorld:PersistentLevel.VehiclePickup_Boost_TA_1",
+				other: "Stadium_P.TheWorld:PersistentLevel.VehiclePickup_Item_TA_1", again: "unused",
+			}})
+			var samples []rocket.PositionSample
+			for frame := 0; frame < 10; frame++ {
+				samples = append(samples, rocket.PositionSample{Frame: frame, Position: rocket.Vector3f{X: float32(frame * 100), Z: 17}})
+			}
+			for frame := 0; frame < 10; frame++ {
+				for id := int32(car); id <= again; id++ {
+					at, later := tt.spawns[id]
+					if frame == 0 && !later && id != again || later && frame == at {
+						object := id
+						if id == again {
+							object = pad
+						}
+						if later && id == again {
+							s.remove(frame, pad)
+						}
+						s.spawn(frame, 9, id, &rocket.SpawnedActor{ObjectIndex: object})
+					}
+				}
+				if frame == 0 {
+					s.live[car].spawn.Kind = rocket.TrajectoryKindCar
+					s.tracked[trajectoryKey{car, 0}] = s.live[car]
+					s.drivers[s.live[car]] = s.live[driver]
+				}
+				for _, u := range tt.updates {
+					if u.frame == frame {
+						attribute := newer
+						if _, ok := u.value.(rocket.Pickup); ok {
+							attribute = older
+						}
+						s.update(frame, u.id, s.live[u.id], attribute, u.value)
+					}
+				}
+			}
+			clock := &frameClock{}
+			for frame := 0; frame < 10; frame++ {
+				clock.times = append(clock.times, float64(frame)/10)
+			}
+			players := newRoster(&Timeline{})
+			players.add(s.drivers[s.tracked[trajectoryKey{car, 0}]], nil)
+			pads, pickups := buildPads(s, []rocket.ActorTrajectory{{ActorID: car, Samples: samples}}, players, clock)
+			if !reflect.DeepEqual(pads, tt.pads) || !reflect.DeepEqual(pickups, tt.want) {
+				t.Fatalf("got %+v and %+v, want %+v and %+v", pads, pickups, tt.pads, tt.want)
+			}
+		})
+	}
+}
+
+func ptr[T any](value T) *T { return &value }
 
 func TestScanCarries(t *testing.T) {
 	const football, rugby = "TAGame.SpecialPickup_Football_TA:WeldedBall", "TAGame.SpecialPickup_Rugby_TA:bBallWelded"
