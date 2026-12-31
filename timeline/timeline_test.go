@@ -621,7 +621,7 @@ func TestScanBoostPickups(t *testing.T) {
 		attribute string
 		value     interface{}
 	}
-	id := int32(car)
+	id, noCar := int32(car), int32(noActor)
 	taken := rocket.Pickup{Instigator: &id, PickedUp: true}
 	for _, tt := range []struct {
 		name    string
@@ -635,6 +635,16 @@ func TestScanBoostPickups(t *testing.T) {
 		{"refilled in a newer replay", []update{
 			{3, pad, newer, rocket.PickupNew{Instigator: &id, PickedUp: 7}}, {3, component, amount, byte(255)},
 		}, []Boost{{300, 0, 50, true}, {300, 0, 100, true}}},
+		{"repeated after no car", []update{
+			{3, pad, newer, rocket.PickupNew{Instigator: &id, PickedUp: 7}}, {3, component, amount, byte(255)},
+			{4, pad, newer, rocket.PickupNew{Instigator: &noCar, PickedUp: 7}},
+			{6, pad, newer, rocket.PickupNew{Instigator: &id, PickedUp: 7}},
+		}, []Boost{{300, 0, 50, true}, {300, 0, 100, true}}},
+		{"taken again", []update{
+			{3, pad, newer, rocket.PickupNew{Instigator: &id, PickedUp: 7}}, {3, component, amount, byte(255)},
+			{4, pad, newer, rocket.PickupNew{Instigator: &noCar, PickedUp: 7}},
+			{6, pad, newer, rocket.PickupNew{Instigator: &id, PickedUp: 9}},
+		}, []Boost{{300, 0, 50, true}, {300, 0, 100, true}, {600, 0, 90, true}, {600, 0, 100, true}}},
 		{"amount arrives later", []update{{3, pad, older, taken}, {4, component, amount, byte(255)}},
 			[]Boost{{400, 0, 46.7, true}, {400, 0, 100, true}}},
 		{"higher amount arrives three frames later", []update{{3, pad, older, taken}, {6, component, amount, byte(255)}},

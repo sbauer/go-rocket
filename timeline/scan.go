@@ -70,10 +70,6 @@ type (
 		inferred    bool // The game sent the pickup without an amount.
 		lost        bool // The car is gone.
 	}
-	pickup struct {
-		frame int
-		car   *actor
-	}
 	pickupState struct {
 		taken bool
 		car   int32 // The instigator, which can be noActor even while taken.
@@ -118,7 +114,6 @@ type scan struct {
 	phases      []Phase
 	timer       []Countdown // Only the start and end of each countdown.
 	boost       []boostChange
-	pickups     []pickup
 	pads        map[string]pickupState // The last state of each pad, by object.
 	padChanges  []*padChange
 	openPickups []*padChange // Those whose driver is not known yet.
@@ -451,7 +446,6 @@ func (s *scan) pickUp(frame int, pad *actor, instigator *int32, state int) {
 // credit records the car that took a pad.
 func (s *scan) credit(change *padChange, car *actor) {
 	change.car = car
-	s.pickups = append(s.pickups, pickup{change.frame, car})
 	s.openPickups = append(s.openPickups, change)
 	s.link()
 }
@@ -468,6 +462,26 @@ func (s *scan) endPadFrame(frame int) {
 	s.newPads, s.carless = s.newPads[:0], s.carless[:0]
 }
 
+// padPickups returns the changes of pads that are new. A pad that was already
+// there does not come back. A pad can be taken again without coming back first,
+// when the recording misses that, but not by the same pickup or by no car.
+func (s *scan) padPickups() []*padChange {
+	var changes []*padChange
+	taken := make(map[string]*pickupState)
+	for _, change := range s.padChanges {
+		last := taken[change.pad]
+		if change.state.taken && change.car == nil || !change.state.taken && last == nil || last != nil && *last == change.state {
+			continue
+		}
+		taken[change.pad] = nil
+		if change.state.taken {
+			taken[change.pad] = &change.state
+		}
+		changes = append(changes, change)
+	}
+	return changes
+}
+
 // maxRefillDelay is how many frames after a pickup the new amount can arrive.
 // An amount that rises during a boost can be one frame later, because only a
 // pickup explains it.
@@ -478,7 +492,10 @@ const maxRefillDelay = 2
 // during a boost usually restores that amount.
 func (s *scan) markRefills() {
 	var unsent []boostChange
-	for _, pickup := range s.pickups {
+	for _, pickup := range s.padPickups() {
+		if !pickup.state.taken {
+			continue
+		}
 		var before, release *boostChange
 		sent := false
 		for i := range s.boost {

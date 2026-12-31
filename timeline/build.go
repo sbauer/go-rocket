@@ -390,29 +390,14 @@ func buildBoost(changes []boostChange, players *roster, clock *frameClock) []Boo
 }
 
 // buildPads returns the boost pads whose place is known from the cars that
-// took them, and their changes. A pad that was already there does not come
-// back. A pad can be taken again without coming back first, when the recording
-// misses that, but not by the same pickup or by no car.
+// took them, and their changes.
 //
 // A new actor for a pad can start with an old state. It can be taken by a car
 // that has moved on since, so such states tell where the pad is only if no
 // others do. After a goal replay, a pad can also be taken by no car, even if it
 // is back, which the next state corrects.
 func buildPads(s *scan, trajectories []rocket.ActorTrajectory, players *roster, clock *frameClock) ([]Pad, []Pickup) {
-	var changes []*padChange
-	taken := make(map[string]*pickupState)
-	for _, change := range s.padChanges {
-		last := taken[change.pad]
-		if change.state.taken && change.car == nil || !change.state.taken && last == nil || last != nil && *last == change.state {
-			continue
-		}
-		taken[change.pad] = nil
-		if change.state.taken {
-			taken[change.pad] = &change.state
-		}
-		changes = append(changes, change)
-	}
-
+	changes := s.padPickups()
 	samples := make(map[*actor][]rocket.PositionSample)
 	for _, trajectory := range trajectories {
 		if car := s.tracked[trajectoryKey{trajectory.ActorID, trajectory.Instance}]; car != nil {
