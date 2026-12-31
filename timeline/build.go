@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"sort"
+	"strings"
 
 	rocket "github.com/sbauer/go-rocket"
 )
@@ -31,7 +32,7 @@ func Build(replay *rocket.Replay) (*Timeline, error) {
 	timeline := &Timeline{
 		Version: Version, Map: match.MapName, Duration: clock.ms(len(replay.Frames) - 1),
 		Players: []Player{}, Tracks: []Track{}, Boost: []Boost{}, Stats: []Stats{},
-		Goals: []Goal{}, Demos: []Demo{}, Cuts: append([]Cut{}, clock.cuts...),
+		Goals: []Goal{}, Demos: []Demo{}, Cuts: append([]Cut{}, clock.cuts...), Pads: []Pad{}, Pickups: []Pickup{},
 		Clock: append([]Clock{}, s.clock...), Countdown: append([]Countdown{}, s.countdown...),
 		Phases: append([]Phase{}, s.phases...),
 	}
@@ -105,6 +106,7 @@ func Build(replay *rocket.Replay) (*Timeline, error) {
 			timeline.Demos = append(timeline.Demos, Demo{clock.ms(demo.frame), attacker, victim})
 		}
 	}
+	timeline.Pads, timeline.Pickups = buildPads(s, trajectories, players, clock)
 	timeline.Stats = buildStats(s, players, clock)
 	timeline.Goals, timeline.Score = buildScore(match, s.scores, timeline.Players, clock)
 	return timeline, nil
@@ -385,6 +387,91 @@ func buildBoost(changes []boostChange, players *roster, clock *frameClock) []Boo
 		boosts = append(boosts, next)
 	}
 	return boosts
+}
+
+// buildPads returns the boost pads whose place is known from the cars that
+// took them, and their changes.
+//
+// A new actor for a pad can start with an old state. It can be taken by a car
+// that has moved on since, so such states tell where the pad is only if no
+// others do. After a goal replay, a pad can also be taken by no car, even if it
+// is back, which the next state corrects.
+func buildPads(s *scan, trajectories []rocket.ActorTrajectory, players *roster, clock *frameClock) ([]Pad, []Pickup) {
+	changes := s.padPickups()
+	samples := make(map[*actor][]rocket.PositionSample)
+	for _, trajectory := range trajectories {
+		if car := s.tracked[trajectoryKey{trajectory.ActorID, trajectory.Instance}]; car != nil {
+			samples[car] = trajectory.Samples
+		}
+	}
+	type sum struct {
+		x, y, z float64
+		count   int
+		spawned bool // Only from states that came with a new actor.
+	}
+	sums := make(map[string]*sum)
+	var names []string
+	for _, change := range changes {
+		if change.car == nil {
+			continue
+		}
+		at, ok := positionAt(samples[change.car], change.frame)
+		if !ok {
+			continue
+		}
+		total := sums[change.pad]
+		if total == nil {
+			total = &sum{spawned: true}
+			sums[change.pad] = total
+			names = append(names, change.pad)
+		}
+		if total.spawned && !change.spawned {
+			*total = sum{}
+		} else if !total.spawned && change.spawned {
+			continue
+		}
+		total.x, total.y, total.z = total.x+float64(at.X), total.y+float64(at.Y), total.z+float64(at.Z)
+		total.count++
+	}
+
+	pads, pickups := []Pad{}, []Pickup{}
+	index := make(map[string]int)
+	for _, name := range names {
+		total, count := sums[name], float64(sums[name].count)
+		index[name] = len(pads)
+		pads = append(pads, Pad{name[strings.LastIndex(name, ".")+1:], []int{
+			int(math.Round(total.x / count)), int(math.Round(total.y / count)), int(math.Round(total.z / count)),
+		}})
+	}
+	taken := make(map[int]bool)
+	for _, change := range changes {
+		pad, ok := index[change.pad]
+		if !ok {
+			continue
+		}
+		pickup := Pickup{Time: clock.ms(change.frame), Pad: pad, Taken: change.state.taken}
+		if change.driver.player != nil {
+			if player, ok := players.find(change.driver.player); ok {
+				pickup.Player = &player
+			}
+		}
+		// Taking a pad again changes only who took it.
+		if pickup.Taken && taken[pad] && pickup.Player == nil {
+			continue
+		}
+		taken[pad] = pickup.Taken
+		pickups = append(pickups, pickup)
+	}
+	return pads, pickups
+}
+
+// positionAt returns where a car was at a frame: its last sample until then.
+func positionAt(samples []rocket.PositionSample, frame int) (rocket.Vector3f, bool) {
+	i := sort.Search(len(samples), func(i int) bool { return samples[i].Frame > frame })
+	if i == 0 {
+		return rocket.Vector3f{}, false
+	}
+	return samples[i-1].Position, true
 }
 
 // buildStats returns each player's scoreboard lines. When someone rejoins, the

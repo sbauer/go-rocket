@@ -85,7 +85,8 @@ package.
 - `timeline.Build(replay)`, from `github.com/sbauer/go-rocket/timeline`, prepares
   a decoded replay for playback: smooth car and ball movement with cuts where the
   recording skips time, players, and changes of the score, clock, boost and
-  stats, plus goals and demolitions. The result can be encoded as JSON.
+  stats, plus goals, demolitions, and the boost pads that cars take. The result
+  can be encoded as JSON.
 
 Replay text is decoded as UTF-16 or Windows-1252; identifiers use UTF-8.
 Strings are returned without their serialized null terminators.

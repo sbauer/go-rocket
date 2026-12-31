@@ -25,9 +25,9 @@ type actor struct {
 	name     string
 	uniqueID *rocket.UniqueID
 
-	pickup       pickupState // Boost pads: the last known one.
-	amount       *float64    // Boost components.
-	amountSent   bool        // The amount is not in scan.boost yet.
+	sentPickup   bool     // Boost pads: the actor sent a state.
+	amount       *float64 // Boost components.
+	amountSent   bool     // The amount is not in scan.boost yet.
 	boosting     bool
 	unlimited    bool
 	boostChanged bool   // The change is not in scan.boost yet.
@@ -70,13 +70,19 @@ type (
 		inferred    bool // The game sent the pickup without an amount.
 		lost        bool // The car is gone.
 	}
-	pickup struct {
-		frame int
-		car   *actor
-	}
 	pickupState struct {
-		car   int32
+		taken bool
+		car   int32 // The instigator, which can be noActor even while taken.
 		state int
+	}
+	// padChange is a boost pad being taken or coming back.
+	padChange struct {
+		frame   int
+		pad     string // The object of the pad.
+		car     *actor // Who took it. Nil when it comes back or the car is unknown.
+		driver  driver // Who drove the car then.
+		state   pickupState
+		spawned bool // The state came with a new actor for the pad, so it can be old.
 	}
 	// carry is a period in which a ball is attached to a car.
 	carry struct {
@@ -102,16 +108,20 @@ type scan struct {
 	drivers map[*actor]*actor        // The last known player actor of each car.
 	stats   map[*actor][]statChange
 
-	scores    []teamScore
-	clock     []Clock // Time holds the frame.
-	countdown []Countdown
-	phases    []Phase
-	timer     []Countdown // Only the start and end of each countdown.
-	boost     []boostChange
-	pickups   []pickup
-	demos     []*demolition
-	openDemos []*demolition      // Those without both players yet.
-	carries   map[*actor][]carry // By ball.
+	scores      []teamScore
+	clock       []Clock // Time holds the frame.
+	countdown   []Countdown
+	phases      []Phase
+	timer       []Countdown // Only the start and end of each countdown.
+	boost       []boostChange
+	pads        map[string]pickupState // The last state of each pad, by object.
+	padChanges  []*padChange
+	openPickups []*padChange // Those whose driver is not known yet.
+	newPads     []*actor     // Pad actors that started in the current frame.
+	carless     []*padChange // Those of the current frame without a car yet.
+	demos       []*demolition
+	openDemos   []*demolition      // Those without both players yet.
+	carries     map[*actor][]carry // By ball.
 
 	attachments  []attachment      // Of the current frame.
 	carrying     map[*actor]*actor // The balls that components hold.
@@ -135,7 +145,7 @@ func newScan(replay *rocket.Replay) *scan {
 		replay: replay, live: make(map[int32]*actor), instances: make(map[int32]int),
 		tracked: make(map[trajectoryKey]*actor), drivers: make(map[*actor]*actor),
 		stats: make(map[*actor][]statChange), latestBoost: make(map[*actor]*actor),
-		carries: make(map[*actor][]carry), carrying: make(map[*actor]*actor),
+		carries: make(map[*actor][]carry), carrying: make(map[*actor]*actor), pads: make(map[string]pickupState),
 	}
 }
 
@@ -157,6 +167,7 @@ func scanFrames(replay *rocket.Replay) *scan {
 				s.remove(frame, id)
 			}
 		}
+		s.endPadFrame(frame)
 		s.link()
 		s.dropOpenDemos()
 		s.reportBoost(frame)
@@ -188,7 +199,6 @@ func (s *scan) spawn(frame, last int, id int32, spawn *rocket.SpawnedActor) {
 	}
 	spawned := &actor{
 		spawn: spawn, object: s.object(spawn.ObjectIndex), start: frame, end: last, player: noActor, vehicle: noActor,
-		pickup: pickupState{car: noActor},
 	}
 	if spawn.Kind != "" {
 		spawned.instance = s.instances[id]
@@ -196,6 +206,15 @@ func (s *scan) spawn(frame, last int, id int32, spawn *rocket.SpawnedActor) {
 		s.tracked[trajectoryKey{id, spawned.instance}] = spawned
 	}
 	s.live[id] = spawned
+	if strings.Contains(spawned.object, "VehiclePickup_Boost") {
+		s.newPads = append(s.newPads, spawned)
+	}
+	for _, change := range s.carless {
+		// The car can follow the pickup in the same frame.
+		if change.car == nil && change.state.car == id && spawn.Kind == rocket.TrajectoryKindCar {
+			s.credit(change, spawned)
+		}
+	}
 	for _, demo := range s.openDemos {
 		// The attacker's car can follow the demolition in the same frame. A later
 		// actor with the same ID is not the attacker.
@@ -253,6 +272,14 @@ func (s *scan) link() {
 		}
 	}
 	s.openDemos = open
+	pickups := s.openPickups[:0]
+	for _, change := range s.openPickups {
+		change.driver.find(s, change.car)
+		if change.driver.player == nil && !change.car.removed {
+			pickups = append(pickups, change)
+		}
+	}
+	s.openPickups = pickups
 }
 
 // find sets the driver to the player actor that the car is linked to, whose name
@@ -389,20 +416,70 @@ func (s *scan) reportCarries(frame int) {
 	}
 }
 
-// pickUp records that a car took a boost pad. Keyframes repeat the state of
-// every pad, which is not another pickup.
+// pickUp records that a car took a boost pad or that it came back. A pad is
+// taken while its state has an instigator, which can be a car that is gone or
+// none at all. Keyframes repeat the state of every pad, and so does a new actor
+// for the same pad, which is not another change.
 func (s *scan) pickUp(frame int, pad *actor, instigator *int32, state int) {
-	next := pickupState{noActor, state}
-	if instigator != nil {
-		next.car = *instigator
-	}
-	if next == pad.pickup || !strings.Contains(pad.object, "VehiclePickup_Boost") {
+	if !strings.Contains(pad.object, "VehiclePickup_Boost") {
 		return
 	}
-	pad.pickup = next
-	if car := s.live[next.car]; car != nil {
-		s.pickups = append(s.pickups, pickup{frame, car})
+	next := pickupState{car: noActor, state: state}
+	if instigator != nil {
+		next.taken, next.car = true, *instigator
 	}
+	pad.sentPickup = true
+	if last, ok := s.pads[pad.object]; ok && next == last {
+		return
+	}
+	s.pads[pad.object] = next
+	change := &padChange{frame: frame, pad: pad.object, driver: driver{id: noActor}, state: next, spawned: frame == pad.start}
+	s.padChanges = append(s.padChanges, change)
+	// The ID can belong to another actor once the car is gone.
+	if car := s.live[next.car]; car != nil && car.spawn.Kind == rocket.TrajectoryKindCar {
+		s.credit(change, car)
+	} else if next.car >= 0 {
+		s.carless = append(s.carless, change)
+	}
+}
+
+// credit records the car that took a pad.
+func (s *scan) credit(change *padChange, car *actor) {
+	change.car = car
+	s.openPickups = append(s.openPickups, change)
+	s.link()
+}
+
+// endPadFrame brings back the pads whose new actors sent no state, which is how
+// they start, and stops waiting for cars that did not spawn in the frame.
+func (s *scan) endPadFrame(frame int) {
+	for _, pad := range s.newPads {
+		if last, ok := s.pads[pad.object]; ok && !pad.sentPickup && last.taken {
+			s.pads[pad.object] = pickupState{car: noActor}
+			s.padChanges = append(s.padChanges, &padChange{frame: frame, pad: pad.object, state: pickupState{car: noActor}, spawned: true})
+		}
+	}
+	s.newPads, s.carless = s.newPads[:0], s.carless[:0]
+}
+
+// padPickups returns the changes of pads that are new. A pad that was already
+// there does not come back. A pad can be taken again without coming back first,
+// when the recording misses that, but not by the same pickup or by no car.
+func (s *scan) padPickups() []*padChange {
+	var changes []*padChange
+	taken := make(map[string]*pickupState)
+	for _, change := range s.padChanges {
+		last := taken[change.pad]
+		if change.state.taken && change.car == nil || !change.state.taken && last == nil || last != nil && *last == change.state {
+			continue
+		}
+		taken[change.pad] = nil
+		if change.state.taken {
+			taken[change.pad] = &change.state
+		}
+		changes = append(changes, change)
+	}
+	return changes
 }
 
 // maxRefillDelay is how many frames after a pickup the new amount can arrive.
@@ -415,7 +492,10 @@ const maxRefillDelay = 2
 // during a boost usually restores that amount.
 func (s *scan) markRefills() {
 	var unsent []boostChange
-	for _, pickup := range s.pickups {
+	for _, pickup := range s.padPickups() {
+		if !pickup.state.taken {
+			continue
+		}
 		var before, release *boostChange
 		sent := false
 		for i := range s.boost {
