@@ -796,7 +796,7 @@ func TestBuildPadsBackWithNewActor(t *testing.T) {
 
 func TestBuildPads(t *testing.T) {
 	const newer, older = "TAGame.VehiclePickup_TA:NewReplicatedPickupData", "TAGame.VehiclePickup_TA:ReplicatedPickupData"
-	const car, ann, pad, other, again, cat, ball = 0, 1, 2, 3, 4, 5, 6
+	const car, ann, pad, other, again, cat, ball, stranger = 0, 1, 2, 3, 4, 5, 6, 7
 	type update struct {
 		frame int
 		id    int32
@@ -810,7 +810,7 @@ func TestBuildPads(t *testing.T) {
 	at := func(x int) []Pad { return []Pad{{"VehiclePickup_Boost_TA_1", []int{x, 0, 17}}} }
 	for _, tt := range []struct {
 		name     string
-		spawns   map[int32]int // Actors that spawn later, by frame. Cars spawn after the updates.
+		spawns   map[int32]int // Actors that spawn later, by frame. Cars spawn after the updates, and a stranger takes over the car.
 		handover int           // The frame in which cat takes over the car, if any.
 		updates  []update
 		pads     []Pad
@@ -852,6 +852,8 @@ func TestBuildPads(t *testing.T) {
 			at(200), []Pickup{{200, 0, true, &first}}},
 		{"another driver later", nil, 4, []update{{2, pad, takenBy(car, 1)}, {3, pad, back}, {6, pad, takenBy(car, 3)}},
 			at(400), []Pickup{{200, 0, true, &first}, {300, 0, false, nil}, {600, 0, true, &second}}},
+		{"taken again by someone unknown", map[int32]int{stranger: 4}, 0, []update{{2, pad, takenBy(car, 1)}, {6, pad, takenBy(car, 3)}},
+			at(400), []Pickup{{200, 0, true, &first}}},
 		{"the ID of a ball", nil, 0, []update{{2, pad, takenBy(ball, 1)}}, []Pad{}, []Pickup{}},
 		{"another item", nil, 0, []update{{2, other, takenBy(car, 1)}}, []Pad{}, []Pickup{}},
 	} {
@@ -859,6 +861,7 @@ func TestBuildPads(t *testing.T) {
 			s := newScan(&rocket.Replay{Objects: []string{
 				car: "Car", ann: "PRI", pad: "Stadium_P.TheWorld:PersistentLevel.VehiclePickup_Boost_TA_1",
 				other: "Stadium_P.TheWorld:PersistentLevel.VehiclePickup_Item_TA_1", again: "unused", cat: "PRI", ball: "Ball",
+				stranger: "PRI",
 			}})
 			var samples []rocket.PositionSample
 			for frame := 0; frame < 10; frame++ {
@@ -881,12 +884,12 @@ func TestBuildPads(t *testing.T) {
 				switch id {
 				case car:
 					s.live[car].player = ann
-				case ann, cat:
+				case ann, cat, stranger:
 					s.live[id].isPlayer = true
 				}
 			}
 			for frame := 0; frame < 10; frame++ {
-				for id := int32(car); id <= ball; id++ {
+				for id := int32(car); id <= stranger; id++ {
 					if at, later := tt.spawns[id]; id != car && (frame == 0 && !later && id != again || later && frame == at) {
 						spawn(frame, id)
 					}
@@ -911,6 +914,9 @@ func TestBuildPads(t *testing.T) {
 				}
 				if tt.handover != 0 && frame == tt.handover {
 					s.live[car].player = cat
+				}
+				if at, later := tt.spawns[stranger]; later && frame == at {
+					s.live[car].player = stranger // Someone who is not in the roster.
 				}
 				s.endPadFrame(frame)
 				s.link()

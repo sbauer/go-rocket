@@ -443,6 +443,7 @@ func buildPads(s *scan, trajectories []rocket.ActorTrajectory, players *roster, 
 			int(math.Round(total.x / count)), int(math.Round(total.y / count)), int(math.Round(total.z / count)),
 		}})
 	}
+	taken := make(map[int]bool)
 	for _, change := range changes {
 		pad, ok := index[change.pad]
 		if !ok {
@@ -454,6 +455,11 @@ func buildPads(s *scan, trajectories []rocket.ActorTrajectory, players *roster, 
 				pickup.Player = &player
 			}
 		}
+		// Taking a pad again changes only who took it.
+		if pickup.Taken && taken[pad] && pickup.Player == nil {
+			continue
+		}
+		taken[pad] = pickup.Taken
 		pickups = append(pickups, pickup)
 	}
 	return pads, pickups

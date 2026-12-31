@@ -154,7 +154,8 @@ type Pad struct {
 // player is not in Timeline.Players.
 //
 // A pad can come back without the recording saying so, such as while no car
-// is near it. It can then be taken again without coming back first.
+// is near it. It can then be taken again without coming back first, by someone
+// in Timeline.Players.
 type Pickup struct {
 	Time   int  `json:"t"`
 	Pad    int  `json:"pad"`
