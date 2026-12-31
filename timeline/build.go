@@ -391,13 +391,28 @@ func buildBoost(changes []boostChange, players *roster, clock *frameClock) []Boo
 
 // buildPads returns the boost pads whose place is known from the cars that
 // took them, and their changes. A pad that was already there does not come
-// back.
+// back. A pad can be taken again without coming back first, when the recording
+// misses that, but not by the same pickup or by no car.
 //
 // A new actor for a pad can start with an old state. It can be taken by a car
 // that has moved on since, so such states tell where the pad is only if no
-// others do. It can also be taken by no car, even if it is back, which the next
-// state corrects.
+// others do. After a goal replay, a pad can also be taken by no car, even if it
+// is back, which the next state corrects.
 func buildPads(s *scan, trajectories []rocket.ActorTrajectory, players *roster, clock *frameClock) ([]Pad, []Pickup) {
+	var changes []*padChange
+	taken := make(map[string]*pickupState)
+	for _, change := range s.padChanges {
+		last := taken[change.pad]
+		if change.state.taken && change.car == nil || !change.state.taken && last == nil || last != nil && *last == change.state {
+			continue
+		}
+		taken[change.pad] = nil
+		if change.state.taken {
+			taken[change.pad] = &change.state
+		}
+		changes = append(changes, change)
+	}
+
 	samples := make(map[*actor][]rocket.PositionSample)
 	for _, trajectory := range trajectories {
 		if car := s.tracked[trajectoryKey{trajectory.ActorID, trajectory.Instance}]; car != nil {
@@ -411,8 +426,8 @@ func buildPads(s *scan, trajectories []rocket.ActorTrajectory, players *roster, 
 	}
 	sums := make(map[string]*sum)
 	var names []string
-	for _, change := range s.padChanges {
-		if !change.taken || change.car == nil {
+	for _, change := range changes {
+		if change.car == nil {
 			continue
 		}
 		at, ok := positionAt(samples[change.car], change.frame)
@@ -443,16 +458,14 @@ func buildPads(s *scan, trajectories []rocket.ActorTrajectory, players *roster, 
 			int(math.Round(total.x / count)), int(math.Round(total.y / count)), int(math.Round(total.z / count)),
 		}})
 	}
-	taken := make(map[int]bool)
-	for _, change := range s.padChanges {
+	for _, change := range changes {
 		pad, ok := index[change.pad]
-		if !ok || !change.taken && !taken[pad] || change.taken && change.car == nil && change.spawned {
+		if !ok {
 			continue
 		}
-		taken[pad] = change.taken
-		pickup := Pickup{Time: clock.ms(change.frame), Pad: pad, Taken: change.taken}
-		if driver := s.drivers[change.car]; driver != nil {
-			if player, ok := players.find(driver); ok {
+		pickup := Pickup{Time: clock.ms(change.frame), Pad: pad, Taken: change.state.taken}
+		if change.driver.player != nil {
+			if player, ok := players.find(change.driver.player); ok {
 				pickup.Player = &player
 			}
 		}

@@ -249,14 +249,16 @@ func checkTimeline(t *testing.T, replay *rocket.Replay, timeline *Timeline) {
 		}
 	}
 
-	// Pads alternate between taken and back, and only a taken one has a player.
+	// Pads alternate between taken and back, and only a taken one has a player. A
+	// pad can be taken again only by a known player, whose pickup is new.
 	taken := make(map[int]bool)
 	for _, pickup := range timeline.Pickups {
 		if pickup.Pad < 0 || pickup.Pad >= len(timeline.Pads) || len(timeline.Pads[pickup.Pad].Location) != 3 {
 			t.Fatalf("pickup %+v refers to no pad", pickup)
 		}
-		if !pickup.Taken && (!taken[pickup.Pad] || pickup.Player != nil) {
-			t.Errorf("pad %d comes back at %d while %v by %v", pickup.Pad, pickup.Time, taken[pickup.Pad], pickup.Player)
+		if !pickup.Taken && (!taken[pickup.Pad] || pickup.Player != nil) ||
+			pickup.Taken && taken[pickup.Pad] && pickup.Player == nil {
+			t.Errorf("pad %d changes at %d to %v by %v while %v", pickup.Pad, pickup.Time, pickup.Taken, pickup.Player, taken[pickup.Pad])
 		}
 		if pickup.Player != nil && (*pickup.Player < 0 || *pickup.Player >= len(timeline.Players)) {
 			t.Errorf("pickup %+v refers to no player", pickup)
@@ -760,9 +762,31 @@ func TestBuildPadsReplays(t *testing.T) {
 	}
 }
 
+// A pad whose actor is replaced without a state comes back, which can be long
+// before the next state.
+func TestBuildPadsBackWithNewActor(t *testing.T) {
+	replay, err := parsers.ParseFile("../samples/boxcars/7083.replay", parsers.ParseOptions{DecodeNetwork: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	timeline, err := Build(replay)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, pickup := range timeline.Pickups {
+		if timeline.Pads[pickup.Pad].Name == "VehiclePickup_Boost_TA_24" && pickup.Time > 58000 && pickup.Time < 120000 {
+			got = append(got, fmt.Sprint(pickup.Time, " ", pickup.Taken))
+		}
+	}
+	if want := []string{"58411 false", "58633 true", "61288 false", "115675 true", "119691 false"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
 func TestBuildPads(t *testing.T) {
 	const newer, older = "TAGame.VehiclePickup_TA:NewReplicatedPickupData", "TAGame.VehiclePickup_TA:ReplicatedPickupData"
-	const car, driver, pad, other, again = 0, 1, 2, 3, 4
+	const car, ann, pad, other, again, cat, ball = 0, 1, 2, 3, 4, 5, 6
 	type update struct {
 		frame int
 		id    int32
@@ -770,75 +794,98 @@ func TestBuildPads(t *testing.T) {
 	}
 	takenBy := func(id int32, count byte) rocket.PickupNew { return rocket.PickupNew{Instigator: &id, PickedUp: count} }
 	back := rocket.PickupNew{PickedUp: 255}
-	player := 0
+	olderBy := func(id int32) rocket.Pickup { return rocket.Pickup{Instigator: &id, PickedUp: true} }
+	olderBack := rocket.Pickup{PickedUp: true}
+	first, second := 0, 1
+	at := func(x int) []Pad { return []Pad{{"VehiclePickup_Boost_TA_1", []int{x, 0, 17}}} }
 	for _, tt := range []struct {
-		name    string
-		spawns  map[int32]int // Pad actors that spawn later, by frame.
-		updates []update
-		pads    []Pad
-		want    []Pickup
+		name     string
+		spawns   map[int32]int // Actors that spawn later, by frame. Cars spawn after the updates.
+		handover int           // The frame in which cat takes over the car, if any.
+		updates  []update
+		pads     []Pad
+		want     []Pickup
 	}{
-		{"taken and back", nil, []update{{0, pad, back}, {2, pad, takenBy(car, 1)}, {6, pad, back}},
-			[]Pad{{"VehiclePickup_Boost_TA_1", []int{200, 0, 17}}},
-			[]Pickup{{200, 0, true, &player}, {600, 0, false, nil}}},
-		{"older replay", nil, []update{
-			{2, pad, rocket.Pickup{Instigator: ptr(int32(car)), PickedUp: true}}, {6, pad, rocket.Pickup{PickedUp: true}},
-		}, []Pad{{"VehiclePickup_Boost_TA_1", []int{200, 0, 17}}},
-			[]Pickup{{200, 0, true, &player}, {600, 0, false, nil}}},
-		{"repeated at a keyframe", nil, []update{{2, pad, takenBy(car, 1)}, {4, pad, takenBy(car, 1)}, {6, pad, back}},
-			[]Pad{{"VehiclePickup_Boost_TA_1", []int{200, 0, 17}}},
-			[]Pickup{{200, 0, true, &player}, {600, 0, false, nil}}},
-		{"repeated by a new actor", map[int32]int{again: 4},
+		{"taken and back", nil, 0, []update{{0, pad, back}, {2, pad, takenBy(car, 1)}, {6, pad, back}},
+			at(200), []Pickup{{200, 0, true, &first}, {600, 0, false, nil}}},
+		{"older replay", nil, 0, []update{{2, pad, olderBy(car)}, {6, pad, olderBack}},
+			at(200), []Pickup{{200, 0, true, &first}, {600, 0, false, nil}}},
+		{"older replay after a goal replay", nil, 0, []update{
+			{2, pad, olderBy(car)}, {4, pad, olderBy(-1)}, {5, pad, olderBack}, {7, pad, olderBy(car)},
+		}, at(450), []Pickup{{200, 0, true, &first}, {500, 0, false, nil}, {700, 0, true, &first}}},
+		{"repeated at a keyframe", nil, 0, []update{{2, pad, takenBy(car, 1)}, {4, pad, takenBy(car, 1)}, {6, pad, back}},
+			at(200), []Pickup{{200, 0, true, &first}, {600, 0, false, nil}}},
+		{"repeated after no car", nil, 0, []update{
+			{2, pad, takenBy(car, 1)}, {3, pad, takenBy(-1, 1)}, {4, pad, takenBy(car, 1)}, {6, pad, back},
+		}, at(200), []Pickup{{200, 0, true, &first}, {600, 0, false, nil}}},
+		{"taken again without coming back", nil, 0, []update{{2, pad, takenBy(car, 1)}, {6, pad, takenBy(car, 3)}},
+			at(400), []Pickup{{200, 0, true, &first}, {600, 0, true, &first}}},
+		{"repeated by a new actor", map[int32]int{again: 4}, 0,
 			[]update{{2, pad, takenBy(car, 1)}, {4, again, takenBy(car, 1)}, {6, again, back}},
-			[]Pad{{"VehiclePickup_Boost_TA_1", []int{200, 0, 17}}},
-			[]Pickup{{200, 0, true, &player}, {600, 0, false, nil}}},
-		{"new actor without the car", map[int32]int{again: 4},
+			at(200), []Pickup{{200, 0, true, &first}, {600, 0, false, nil}}},
+		{"new actor without the car", map[int32]int{again: 4}, 0,
 			[]update{{2, pad, takenBy(car, 1)}, {4, again, takenBy(-1, 1)}, {5, again, back}},
-			[]Pad{{"VehiclePickup_Boost_TA_1", []int{200, 0, 17}}},
-			[]Pickup{{200, 0, true, &player}, {500, 0, false, nil}}},
-		{"new actor with an old count", map[int32]int{again: 4},
+			at(200), []Pickup{{200, 0, true, &first}, {500, 0, false, nil}}},
+		{"new actor with an old count", map[int32]int{again: 4}, 0,
 			[]update{{2, pad, takenBy(car, 1)}, {3, pad, back}, {4, again, takenBy(-1, 1)}, {5, again, back}},
-			[]Pad{{"VehiclePickup_Boost_TA_1", []int{200, 0, 17}}},
-			[]Pickup{{200, 0, true, &player}, {300, 0, false, nil}}},
-		{"averaged over pickups", nil, []update{{2, pad, takenBy(car, 1)}, {3, pad, back}, {8, pad, takenBy(car, 3)}},
-			[]Pad{{"VehiclePickup_Boost_TA_1", []int{500, 0, 17}}},
-			[]Pickup{{200, 0, true, &player}, {300, 0, false, nil}, {800, 0, true, &player}}},
-		{"first seen taken", map[int32]int{again: 8},
+			at(200), []Pickup{{200, 0, true, &first}, {300, 0, false, nil}}},
+		{"new actor without a state", map[int32]int{again: 4}, 0, []update{{2, pad, olderBy(car)}},
+			at(200), []Pickup{{200, 0, true, &first}, {400, 0, false, nil}}},
+		{"averaged over pickups", nil, 0, []update{{2, pad, takenBy(car, 1)}, {3, pad, back}, {8, pad, takenBy(car, 3)}},
+			at(500), []Pickup{{200, 0, true, &first}, {300, 0, false, nil}, {800, 0, true, &first}}},
+		{"first seen taken", map[int32]int{again: 8}, 0,
 			[]update{{2, pad, takenBy(car, 1)}, {3, pad, back}, {8, again, takenBy(car, 1)}},
-			[]Pad{{"VehiclePickup_Boost_TA_1", []int{200, 0, 17}}},
-			[]Pickup{{200, 0, true, &player}, {300, 0, false, nil}, {800, 0, true, &player}}},
-		{"only seen taken", map[int32]int{pad: 8}, []update{{8, pad, takenBy(car, 1)}},
-			[]Pad{{"VehiclePickup_Boost_TA_1", []int{800, 0, 17}}},
-			[]Pickup{{800, 0, true, &player}}},
-		{"another item", nil, []update{{2, other, takenBy(car, 1)}}, []Pad{}, []Pickup{}},
+			at(200), []Pickup{{200, 0, true, &first}, {300, 0, false, nil}, {800, 0, true, &first}}},
+		{"only seen taken", map[int32]int{pad: 8}, 0, []update{{8, pad, takenBy(car, 1)}},
+			at(800), []Pickup{{800, 0, true, &first}}},
+		{"car spawns later in the frame", map[int32]int{car: 2}, 0, []update{{2, pad, takenBy(car, 1)}},
+			at(200), []Pickup{{200, 0, true, &first}}},
+		{"another driver later", nil, 4, []update{{2, pad, takenBy(car, 1)}, {3, pad, back}, {6, pad, takenBy(car, 3)}},
+			at(400), []Pickup{{200, 0, true, &first}, {300, 0, false, nil}, {600, 0, true, &second}}},
+		{"the ID of a ball", nil, 0, []update{{2, pad, takenBy(ball, 1)}}, []Pad{}, []Pickup{}},
+		{"another item", nil, 0, []update{{2, other, takenBy(car, 1)}}, []Pad{}, []Pickup{}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			s := newScan(&rocket.Replay{Objects: []string{
-				car: "Car", driver: "PRI", pad: "Stadium_P.TheWorld:PersistentLevel.VehiclePickup_Boost_TA_1",
-				other: "Stadium_P.TheWorld:PersistentLevel.VehiclePickup_Item_TA_1", again: "unused",
+				car: "Car", ann: "PRI", pad: "Stadium_P.TheWorld:PersistentLevel.VehiclePickup_Boost_TA_1",
+				other: "Stadium_P.TheWorld:PersistentLevel.VehiclePickup_Item_TA_1", again: "unused", cat: "PRI", ball: "Ball",
 			}})
 			var samples []rocket.PositionSample
 			for frame := 0; frame < 10; frame++ {
 				samples = append(samples, rocket.PositionSample{Frame: frame, Position: rocket.Vector3f{X: float32(frame * 100), Z: 17}})
 			}
+			spawn := func(frame int, id int32) {
+				object := id
+				if id == again {
+					s.remove(frame, pad)
+					object = pad
+				}
+				spawned := &rocket.SpawnedActor{ObjectIndex: object}
+				switch id {
+				case car:
+					spawned.Kind = rocket.TrajectoryKindCar
+				case ball:
+					spawned.Kind = rocket.TrajectoryKindBall
+				}
+				s.spawn(frame, 9, id, spawned)
+				switch id {
+				case car:
+					s.live[car].player = ann
+				case ann, cat:
+					s.live[id].isPlayer = true
+				}
+			}
 			for frame := 0; frame < 10; frame++ {
-				for id := int32(car); id <= again; id++ {
-					at, later := tt.spawns[id]
-					if frame == 0 && !later && id != again || later && frame == at {
-						object := id
-						if id == again {
-							object = pad
-						}
-						if later && id == again {
-							s.remove(frame, pad)
-						}
-						s.spawn(frame, 9, id, &rocket.SpawnedActor{ObjectIndex: object})
+				for id := int32(car); id <= ball; id++ {
+					if at, later := tt.spawns[id]; id != car && (frame == 0 && !later && id != again || later && frame == at) {
+						spawn(frame, id)
 					}
 				}
-				if frame == 0 {
-					s.live[car].spawn.Kind = rocket.TrajectoryKindCar
-					s.tracked[trajectoryKey{car, 0}] = s.live[car]
-					s.drivers[s.live[car]] = s.live[driver]
+				if at, later := tt.spawns[car]; frame == 0 && !later {
+					spawn(frame, car)
+				} else if later && frame < at {
+					s.live[car] = nil
+					delete(s.live, car)
 				}
 				for _, u := range tt.updates {
 					if u.frame == frame {
@@ -849,16 +896,29 @@ func TestBuildPads(t *testing.T) {
 						s.update(frame, u.id, s.live[u.id], attribute, u.value)
 					}
 				}
+				if at, later := tt.spawns[car]; later && frame == at {
+					spawn(frame, car)
+				}
+				if tt.handover != 0 && frame == tt.handover {
+					s.live[car].player = cat
+				}
+				s.endPadFrame(frame)
+				s.link()
 			}
 			clock := &frameClock{}
 			for frame := 0; frame < 10; frame++ {
 				clock.times = append(clock.times, float64(frame)/10)
 			}
 			players := newRoster(&Timeline{})
-			players.add(s.drivers[s.tracked[trajectoryKey{car, 0}]], nil)
-			pads, pickups := buildPads(s, []rocket.ActorTrajectory{{ActorID: car, Samples: samples}}, players, clock)
+			players.add(s.live[ann], nil)
+			players.add(s.live[cat], nil)
+			tracked := s.tracked[trajectoryKey{car, 0}]
+			pads, pickups := buildPads(s, []rocket.ActorTrajectory{{ActorID: car, Samples: samples}, {ActorID: ball, Samples: samples}}, players, clock)
 			if !reflect.DeepEqual(pads, tt.pads) || !reflect.DeepEqual(pickups, tt.want) {
 				t.Fatalf("got %+v and %+v, want %+v and %+v", pads, pickups, tt.pads, tt.want)
+			}
+			if tracked == nil {
+				t.Fatal("the car never spawned")
 			}
 		})
 	}

@@ -152,6 +152,9 @@ type Pad struct {
 // Timeline.Pads. All pads are there at the start. While Taken is false the pad
 // is back. Player is who took it, and nil when it comes back or when the
 // player is not in Timeline.Players.
+//
+// A pad can come back without the recording saying so, such as while no car
+// is near it. It can then be taken again without coming back first.
 type Pickup struct {
 	Time   int  `json:"t"`
 	Pad    int  `json:"pad"`
